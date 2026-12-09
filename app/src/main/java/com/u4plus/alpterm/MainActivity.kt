@@ -190,13 +190,31 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
 
     override fun getTerminalCursorStyle(): Int = TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK
 
-    override fun logError(tag: String, message: String) = Log.e(TAG, "$tag: $message")
-    override fun logWarn(tag: String, message: String) = Log.w(TAG, "$tag: $message")
-    override fun logInfo(tag: String, message: String) = Log.i(TAG, "$tag: $message")
-    override fun logDebug(tag: String, message: String) = Log.d(TAG, "$tag: $message")
-    override fun logVerbose(tag: String, message: String) = Log.v(TAG, "$tag: $message")
-    override fun logStackTraceWithMessage(tag: String, message: String, e: Exception) =
-        Log.e(TAG, "$tag: $message", e)
+    override fun logError(tag: String, message: String) {
+        Log.e(TAG, "$tag: $message")
+    }
 
-    override fun logStackTrace(tag: String, e: Exception) = Log.e(TAG, tag, e)
+    override fun logWarn(tag: String, message: String) {
+        Log.w(TAG, "$tag: $message")
+    }
+
+    override fun logInfo(tag: String, message: String) {
+        Log.i(TAG, "$tag: $message")
+    }
+
+    override fun logDebug(tag: String, message: String) {
+        Log.d(TAG, "$tag: $message")
+    }
+
+    override fun logVerbose(tag: String, message: String) {
+        Log.v(TAG, "$tag: $message")
+    }
+
+    override fun logStackTraceWithMessage(tag: String, message: String, e: Exception) {
+        Log.e(TAG, "$tag: $message", e)
+    }
+
+    override fun logStackTrace(tag: String, e: Exception) {
+        Log.e(TAG, tag, e)
+    }
 }
