@@ -49,6 +49,12 @@ android {
         noCompress += listOf("gz", "tar")
     }
 
+    lint {
+        // targetSdk 28 is a hard requirement (exec from the app data directory), so the
+        // Play Store target-API check is expected and must not abort the release build.
+        disable += "ExpiredTargetSdkVersion"
+    }
+
     packaging {
         resources.excludes += setOf("META-INF/*.version", "META-INF/LICENSE*", "META-INF/NOTICE*")
     }
