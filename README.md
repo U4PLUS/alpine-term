@@ -12,7 +12,13 @@
 
 ## 安装
 
-从 [Releases](https://github.com/U4PLUS/alpine-term/releases) 下载 APK 侧载安装。
+每次推送到 `main` 都会自动发布一个 `nightly` 预发布版本，APK 文件名固定为 `alpine-term.apk`，链接长期有效：
+
+- 加速下载（推荐，国内）：<https://gh-proxy.org/https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk>
+- 直连：<https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk>
+- 发布页：<https://github.com/U4PLUS/alpine-term/releases/tag/nightly>
+
+带版本号的正式版通过 `v*` 标签发布。
 
 - 需要 Android 8.0+（API 26）。
 - 首次启动会在应用私有目录解压 PRoot 与 Alpine rootfs（约 3–4 MB），耗时数秒。

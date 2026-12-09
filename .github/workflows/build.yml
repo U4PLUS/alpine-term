@@ -59,9 +59,11 @@ jobs:
           body: |
             Automated build of commit ${{ github.sha }}.
 
-            Stable mirror links:
-            - https://ghproxy.net/https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk
-            - https://ghfast.top/https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk
+            Download (direct):
+            https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk
+
+            Download (accelerated):
+            https://gh-proxy.org/https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk
           prerelease: true
           make_latest: false
           files: app/build/outputs/apk/release/alpine-term.apk
