@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
@@ -39,7 +40,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     private var fontSizePx = 0
     private var ctrlDown = false
     private var altDown = false
-    private var keyboardShownOnce = false
+    private var imeVisible = false
+    private val visibleFrame = Rect()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,6 +67,14 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
 
         root.addView(status, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         setContentView(root)
+
+        // Track IME visibility so a tap can bring the keyboard back after the user
+        // dismissed it, without toggling it away when it is already open.
+        root.viewTreeObserver.addOnGlobalLayoutListener {
+            root.getWindowVisibleDisplayFrame(visibleFrame)
+            val screenHeight = resources.displayMetrics.heightPixels
+            imeVisible = screenHeight - visibleFrame.bottom > screenHeight * 0.15
+        }
 
         if (Installer.isInstalled(this)) {
             startSession()
@@ -126,7 +136,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         session = s
         view.attachSession(s)
         view.requestFocus()
-        view.postDelayed({ showKeyboard() }, 350)
+        view.postDelayed({ requestKeyboard() }, 350)
     }
 
     private fun restartSession() {
@@ -149,33 +159,42 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     private fun imm(): InputMethodManager =
         getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
 
-    private fun showKeyboard() {
+    /**
+     * Brings the soft keyboard up on tap. Termux passes flags 0 (not SHOW_IMPLICIT),
+     * which several IMEs otherwise ignore. If the first request is ignored we fall
+     * back to toggleSoftInput(SHOW_FORCED), but only when the IME is not visible.
+     */
+    private fun requestKeyboard() {
         val view = terminalView ?: return
         view.requestFocus()
-        // Termux passes 0 (not SHOW_IMPLICIT): several IMEs ignore SHOW_IMPLICIT requests.
+        if (imeVisible) return
         view.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
-            imm().showSoftInput(view, 0)
-            keyboardShownOnce = true
-        }, 80)
+            val imm = imm()
+            imm.showSoftInput(view, 0)
+            view.postDelayed({
+                if (!isFinishing && !isDestroyed && !imeVisible) {
+                    imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
+                }
+            }, 250)
+        }, 60)
     }
 
     private fun toggleKeyboard() {
         val view = terminalView ?: return
         val imm = imm()
-        if (imm.isActive(view)) {
+        if (imm.isActive(view) && imeVisible) {
             imm.hideSoftInputFromWindow(view.windowToken, 0)
         } else {
             view.requestFocus()
             imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
-            keyboardShownOnce = true
         }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && keyboardShownOnce) {
-            terminalView?.postDelayed({ showKeyboard() }, 100)
+        if (hasFocus && terminalView != null && !imeVisible) {
+            terminalView?.postDelayed({ requestKeyboard() }, 150)
         }
     }
 
@@ -213,11 +232,14 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     }
 
     override fun onSingleTapUp(e: MotionEvent) {
-        showKeyboard()
+        requestKeyboard()
     }
 
     override fun shouldBackButtonBeMappedToEscape(): Boolean = false
-    override fun shouldEnforceCharBasedInput(): Boolean = false
+    // Character-based input: sends committed characters straight to the PTY instead of
+    // relying on composing text. Several IMEs (notably Chinese ones) do not work with
+    // TYPE_NULL and appear to accept keystrokes without producing any input.
+    override fun shouldEnforceCharBasedInput(): Boolean = true
     override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
     override fun isTerminalViewSelected(): Boolean = true
     override fun copyModeChanged(copyMode: Boolean) {}
