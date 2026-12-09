@@ -41,11 +41,11 @@ Andronix 同理）能工作的前提。
 需要 JDK 17、Android SDK（compileSdk 34）、NDK `26.3.11579264`。
 
 ```bash
-bash build/fetch-assets.sh     # 下载固定版本/校验和的 proot、依赖库与 Alpine minirootfs
+bash scripts/fetch-assets.sh     # 下载固定版本/校验和的 proot、依赖库与 Alpine minirootfs
 ./gradlew :app:assembleRelease
 ```
 
-产物在 `app/build/outputs/apk/release/`。`build/fetch-assets.sh` 会把资产缓存在
+产物在 `app/build/outputs/apk/release/`。`scripts/fetch-assets.sh` 会把资产缓存在
 `.cache/`，重复构建不会重复下载；资产被 `.gitignore` 忽略，CI 每次按缓存键获取。
 
 CI（`.github/workflows/build.yml`）在 push 到 `main`、推送 `v*` 标签或手动触发时构建；

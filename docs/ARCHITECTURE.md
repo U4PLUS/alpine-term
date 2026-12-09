@@ -87,13 +87,13 @@ Android 10 起，`targetSdk >= 29` 的 App 在 `untrusted_app` 域中不能执�
 
 ## 资产流水线
 
-`build/fetch-assets.sh`：
+`scripts/fetch-assets.sh`：
 
 - 固定版本与 SHA-256，从 `packages.termux.dev` 下载 proot / libtalloc / libandroid-shmem 的
   aarch64 deb，从 `dl-cdn.alpinelinux.org` 下载 Alpine minirootfs。
 - 用 `dpkg-deb`（没有则 `ar` + `tar`）解包，只取需要的文件。
 - 组装 `bootstrap/` 并打成 `assets/bootstrap.tar.gz`；Alpine 直接复制为 `assets/alpine.tar.gz`。
-- 缓存目录默认 `.cache/`，CI 用 `hashFiles('build/fetch-assets.sh')` 作缓存键。
+- 缓存目录默认 `.cache/`，CI 用 `hashFiles('scripts/fetch-assets.sh')` 作缓存键。
 
 资产不提交进仓库，保持仓库体积小。
 
@@ -103,7 +103,7 @@ Android 10 起，`targetSdk >= 29` 的 App 在 `untrusted_app` 域中不能执�
 
 1. `ubuntu-latest` + JDK 17 + `android-actions/setup-android`（安装 NDK 26.3.11579264）。
 2. `gradle/actions/setup-gradle`（Gradle 8.7），缓存 `.cache`。
-3. `bash build/fetch-assets.sh`（必须用 `bash` 调用：部分文件系统不保存可执行位）。
+3. `bash scripts/fetch-assets.sh`（必须用 `bash` 调用：部分文件系统不保存可执行位）。
 4. `gradle :app:assembleRelease`。
 5. 上传 artifact；推送 `v*` 标签时用 `softprops/action-gh-release` 创建 Release。
 

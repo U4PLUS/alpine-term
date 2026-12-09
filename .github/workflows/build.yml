@@ -32,10 +32,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache
-          key: assets-${{ hashFiles('build/fetch-assets.sh') }}
+          key: assets-${{ hashFiles('scripts/fetch-assets.sh') }}
 
       - name: Fetch assets
-        run: bash build/fetch-assets.sh
+        run: bash scripts/fetch-assets.sh
 
       - name: Build APK
         run: gradle :app:assembleRelease --no-daemon --stacktrace
