@@ -26,6 +26,8 @@ object ProotLauncher {
             "-b", "/dev",
             "-b", "/proc",
             "-b", "/sys",
+            "-b", "/sdcard",
+            "-b", "/storage/emulated/0",
             "-b", "$files/etc/resolv.conf:/etc/resolv.conf",
             "-w", "/root",
             "/usr/bin/env", "-i",

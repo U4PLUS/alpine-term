@@ -15,6 +15,8 @@ import java.util.zip.GZIPInputStream
 object Installer {
 
     private const val MARKER = ".installed-v1"
+    /** TUNA mirror, much faster than the default CDN from mainland China. */
+    private const val TUNA_BASE = "https://mirrors.tuna.tsinghua.edu.cn/alpine"
 
     fun isInstalled(context: Context): Boolean =
         File(context.filesDir, MARKER).exists() && File(context.filesDir, "usr/bin/proot").exists()
@@ -43,7 +45,35 @@ object Installer {
         progress("配置 DNS…")
         writeResolvConf(context)
 
+        ensureConfigured(context)
+
         File(files, MARKER).writeText("ok")
+    }
+
+    /**
+     * Applies settings that must also reach already-installed environments:
+     * the TUNA apk mirror and the bind-mount target directories for /sdcard.
+     */
+    fun ensureConfigured(context: Context) {
+        val rootfs = File(context.filesDir, "rootfs")
+        if (!rootfs.isDirectory) return
+
+        File(rootfs, "sdcard").mkdirs()
+        File(rootfs, "storage/emulated/0").mkdirs()
+
+        val release = File(rootfs, "etc/alpine-release")
+        if (!release.exists()) return
+        val version = release.readText().trim()
+            .split('.').take(2).joinToString(".")
+            .ifEmpty { return }
+
+        val repositories = File(rootfs, "etc/apk/repositories")
+        val wanted = buildString {
+            append("$TUNA_BASE/v$version/main\n")
+            append("$TUNA_BASE/v$version/community\n")
+        }
+        val current = if (repositories.exists()) repositories.readText() else ""
+        if (current != wanted) repositories.writeText(wanted)
     }
 
     /** Removes the extracted environment (the APK assets stay untouched). */

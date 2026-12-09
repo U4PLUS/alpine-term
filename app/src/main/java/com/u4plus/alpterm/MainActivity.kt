@@ -1,11 +1,14 @@
 package com.u4plus.alpterm
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
@@ -29,6 +32,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         private const val TAG = "AlpineTerm"
         private const val MIN_FONT_PX = 8
         private const val MAX_FONT_PX = 80
+        private const val REQ_STORAGE = 1001
     }
 
     private lateinit var root: FrameLayout
@@ -68,6 +72,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         root.addView(status, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         setContentView(root)
 
+        ensureStoragePermission()
+
         // Track IME visibility so a tap can bring the keyboard back after the user
         // dismissed it, without toggling it away when it is already open.
         root.viewTreeObserver.addOnGlobalLayoutListener {
@@ -103,6 +109,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     }
 
     private fun startSession() {
+        Installer.ensureConfigured(this)
         val args = ProotLauncher.args(this)
         val env = ProotLauncher.env(this)
 
@@ -153,6 +160,41 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         status.setOnClickListener(null)
         status.text = "正在重新启动…"
         startSession()
+    }
+
+    /**
+     * targetSdk 28 still uses the legacy storage model, so requesting the classic
+     * permissions is enough to let the container read and write /sdcard.
+     */
+    private fun ensureStoragePermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) return
+        requestPermissions(
+            arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ),
+            REQ_STORAGE
+        )
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_STORAGE) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                Toast.makeText(
+                    this,
+                    "未授予存储权限，容器内 /sdcard 不可读写。可在系统设置中开启后重开应用。",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     override fun onBackPressed() {

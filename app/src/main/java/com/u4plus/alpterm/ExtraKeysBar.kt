@@ -49,7 +49,7 @@ class ExtraKeysBar(context: Context) : LinearLayout(context) {
                 key(Key("/", "/")),
                 key(Key("-", "-", "|")),
                 key(Key("HOME", "\u001b[H")),
-                key(Key("UP", "\u001b[A")),
+                key(Key("\u2191", "\u001b[A")),
                 key(Key("END", "\u001b[F")),
                 key(Key("PGUP", "\u001b[5~"))
             )
@@ -65,9 +65,9 @@ class ExtraKeysBar(context: Context) : LinearLayout(context) {
                 key(Key("TAB", "\t")),
                 ctrlKey,
                 altKey,
-                key(Key("LEFT", "\u001b[D")),
-                key(Key("DOWN", "\u001b[B")),
-                key(Key("RIGHT", "\u001b[C")),
+                key(Key("\u2190", "\u001b[D")),
+                key(Key("\u2193", "\u001b[B")),
+                key(Key("\u2192", "\u001b[C")),
                 key(Key("PGDN", "\u001b[6~")),
                 key(Key("\u2328", "")).also { kb ->
                     kb.contentDescription = "Show or hide keyboard"

@@ -31,6 +31,11 @@
 - `apk add <pkg>` 安装软件，例如 `apk add htop nano git`。
 - 返回键把 App 退到后台（容器进程继续运行，直到系统回收）。
 - 长按 / 选择复制走系统剪贴板。
+- 扩展键栏：`ESC` `-`(长按 `|`) `HOME` `↑` `END` `PGUP` / `TAB` `CTRL` `ALT` `←` `↓` `→` `PGDN` `⌨`；`CTRL`/`ALT` 为粘滞键。
+- 首次启动会申请存储权限；允许后宿主机的 `/sdcard` 会挂载到容器内同名路径，可直接
+  `ls /sdcard`、`cp` 文件。
+- `apk` 源默认指向清华 TUNA 镜像（`https://mirrors.tuna.tsinghua.edu.cn/alpine/`），
+  可按需改 `/etc/apk/repositories`。
 
 ## 为什么 targetSdk 是 28
 
