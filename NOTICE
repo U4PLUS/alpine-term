@@ -1,0 +1,27 @@
+Alpine Term bundles or redistributes the following third-party components.
+
+1. terminal-emulator / terminal-view
+   Source: https://github.com/termux/termux-app
+   Copyright (C) Termux contributors
+   License: Apache License 2.0
+   The full license text is kept in third_party_TERMUX_LICENSE.md.
+
+2. PRoot
+   Source: https://github.com/termux/proot (packaged by Termux)
+   Copyright (C) PRoot contributors
+   License: GNU General Public License v2 or later (GPL-2.0-or-later).
+   The binary is distributed unmodified inside assets/bootstrap.tar.gz.
+
+3. libtalloc
+   Source: https://talloc.samba.org/
+   License: GNU Lesser General Public License v3 or later (LGPL-3.0-or-later).
+
+4. libandroid-shmem
+   Source: https://github.com/termux/libandroid-shmem
+   License: Apache License 2.0.
+
+5. Alpine Linux minirootfs and packages
+   Source: https://alpinelinux.org/
+   The rootfs contains software under a variety of free software licenses;
+   each package keeps its own license metadata under /usr/share/licenses and
+   /lib/apk/db/installed.

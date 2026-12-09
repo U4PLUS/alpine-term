@@ -1,0 +1,202 @@
+package com.u4plus.alpterm
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Color
+import android.os.Bundle
+import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.TerminalSession
+import com.termux.terminal.TerminalSessionClient
+import com.termux.view.TerminalView
+import com.termux.view.TerminalViewClient
+
+class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
+
+    companion object {
+        private const val TAG = "AlpineTerm"
+        private const val MIN_FONT_PX = 8
+        private const val MAX_FONT_PX = 80
+    }
+
+    private lateinit var root: FrameLayout
+    private lateinit var status: TextView
+    private var terminalView: TerminalView? = null
+    private var session: TerminalSession? = null
+    private var fontSizePx = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val density = resources.displayMetrics.scaledDensity
+        fontSizePx = (13 * density).toInt().coerceIn(MIN_FONT_PX, MAX_FONT_PX)
+
+        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        status = TextView(this).apply {
+            setTextColor(Color.parseColor("#7EE787"))
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(48, 48, 48, 48)
+        }
+        root.addView(status, MATCH_PARENT, MATCH_PARENT)
+        setContentView(root)
+
+        if (Installer.isInstalled(this)) {
+            startSession()
+        } else {
+            installThenStart()
+        }
+    }
+
+    private fun installThenStart() {
+        status.text = "正在安装 Alpine…\n首次启动需要几秒钟"
+        Thread {
+            try {
+                Installer.install(this) { message ->
+                    runOnUiThread { status.text = "正在安装 Alpine…\n$message" }
+                }
+                runOnUiThread {
+                    if (!isFinishing) startSession()
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "install failed", t)
+                runOnUiThread {
+                    status.text = "安装失败：${t.message}\n\n清除应用数据后可重试。"
+                }
+            }
+        }.start()
+    }
+
+    private fun startSession() {
+        val args = ProotLauncher.args(this)
+        val env = ProotLauncher.env(this)
+
+        val view = TerminalView(this, null).apply {
+            setTerminalViewClient(this@MainActivity)
+            setTextSize(fontSizePx)
+        }
+        terminalView = view
+
+        root.removeAllViews()
+        root.addView(view, MATCH_PARENT, MATCH_PARENT)
+
+        val s = TerminalSession(args[0], filesDir.absolutePath, args, env, 2000, this)
+        session = s
+        view.attachSession(s)
+        view.requestFocus()
+    }
+
+    private fun restartSession() {
+        session?.finishIfRunning()
+        session = null
+        terminalView = null
+        root.removeAllViews()
+        root.addView(status, MATCH_PARENT, MATCH_PARENT)
+        status.text = "正在重新启动…"
+        startSession()
+    }
+
+    override fun onBackPressed() {
+        moveTaskToBack(true)
+    }
+
+    // ------------------------------------------------------------------ TerminalViewClient
+
+    override fun onScale(scale: Float): Float {
+        if (scale < 0.9f || scale > 1.1f) {
+            val next = (fontSizePx * if (scale > 1f) 1.1f else 0.9f).toInt()
+                .coerceIn(MIN_FONT_PX, MAX_FONT_PX)
+            if (next != fontSizePx) {
+                fontSizePx = next
+                terminalView?.setTextSize(next)
+            }
+            return 1.0f
+        }
+        return scale
+    }
+
+    override fun onSingleTapUp(e: MotionEvent) {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        terminalView?.let { imm.showSoftInput(it, InputMethodManager.SHOW_IMPLICIT) }
+    }
+
+    override fun shouldBackButtonBeMappedToEscape(): Boolean = false
+    override fun shouldEnforceCharBasedInput(): Boolean = false
+    override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
+    override fun isTerminalViewSelected(): Boolean = true
+    override fun copyModeChanged(copyMode: Boolean) {}
+    override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean = false
+    override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
+    override fun onLongPress(event: MotionEvent): Boolean = false
+    override fun readControlKey(): Boolean = false
+    override fun readAltKey(): Boolean = false
+    override fun readShiftKey(): Boolean = false
+    override fun readFnKey(): Boolean = false
+    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
+    override fun onEmulatorSet() {}
+
+    // --------------------------------------------------------------- TerminalSessionClient
+
+    override fun onTextChanged(changedSession: TerminalSession) {
+        terminalView?.onScreenUpdated()
+    }
+
+    override fun onTitleChanged(changedSession: TerminalSession) {}
+
+    override fun onSessionFinished(finishedSession: TerminalSession) {
+        if (finishedSession === session) {
+            val code = finishedSession.exitStatus
+            Toast.makeText(this, "会话已结束（退出码 $code），点按标题栏可重启", Toast.LENGTH_LONG).show()
+            runOnUiThread {
+                root.removeAllViews()
+                root.addView(status, MATCH_PARENT, MATCH_PARENT)
+                status.text = "会话已结束（退出码 $code）\n点按此处重新启动"
+                status.setOnClickListener { restartSession() }
+            }
+        }
+    }
+
+    override fun onCopyTextToClipboard(session: TerminalSession, text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("terminal", text))
+    }
+
+    override fun onPasteTextFromClipboard(session: TerminalSession?) {
+        val target = session ?: return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount == 0) return
+        val text = clip.getItemAt(0).coerceToText(this).toString()
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        target.write(bytes, 0, bytes.size)
+    }
+
+    override fun onBell(session: TerminalSession) {}
+    override fun onColorsChanged(session: TerminalSession) {}
+    override fun onTerminalCursorStateChange(state: Boolean) {}
+    override fun setTerminalShellPid(session: TerminalSession, pid: Int) {}
+
+    override fun getTerminalCursorStyle(): Int = TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK
+
+    override fun logError(tag: String, message: String) = Log.e(TAG, "$tag: $message")
+    override fun logWarn(tag: String, message: String) = Log.w(TAG, "$tag: $message")
+    override fun logInfo(tag: String, message: String) = Log.i(TAG, "$tag: $message")
+    override fun logDebug(tag: String, message: String) = Log.d(TAG, "$tag: $message")
+    override fun logVerbose(tag: String, message: String) = Log.v(TAG, "$tag: $message")
+    override fun logStackTraceWithMessage(tag: String, message: String, e: Exception) =
+        Log.e(TAG, "$tag: $message", e)
+
+    override fun logStackTrace(tag: String, e: Exception) = Log.e(TAG, tag, e)
+}

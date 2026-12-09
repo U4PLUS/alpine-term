@@ -1,0 +1,8 @@
+*.iml
+.gradle/
+.idea/
+build/
+local.properties
+.cache/
+app/src/main/assets/*.tar.gz
+app/src/main/assets/bootstrap/
