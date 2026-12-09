@@ -10,11 +10,10 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.termux.terminal.TerminalEmulator
@@ -23,7 +22,7 @@ import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 
-class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
+class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, ExtraKeysBar.Listener {
 
     companion object {
         private const val TAG = "AlpineTerm"
@@ -32,10 +31,15 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     }
 
     private lateinit var root: FrameLayout
+    private lateinit var column: LinearLayout
     private lateinit var status: TextView
+    private lateinit var extraKeys: ExtraKeysBar
     private var terminalView: TerminalView? = null
     private var session: TerminalSession? = null
     private var fontSizePx = 0
+    private var ctrlDown = false
+    private var altDown = false
+    private var keyboardShownOnce = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,13 +48,22 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         fontSizePx = (13 * density).toInt().coerceIn(MIN_FONT_PX, MAX_FONT_PX)
 
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+        }
         status = TextView(this).apply {
             setTextColor(Color.parseColor("#7EE787"))
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(48, 48, 48, 48)
         }
-        root.addView(status, MATCH_PARENT, MATCH_PARENT)
+        extraKeys = ExtraKeysBar(this).apply {
+            listener = this@MainActivity
+            visibility = LinearLayout.GONE
+        }
+
+        root.addView(status, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         setContentView(root)
 
         if (Installer.isInstalled(this)) {
@@ -89,13 +102,31 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         }
         terminalView = view
 
+        column.removeAllViews()
+        column.addView(
+            view,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        column.addView(
+            extraKeys,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        extraKeys.visibility = LinearLayout.VISIBLE
+        extraKeys.reset()
+        ctrlDown = false
+        altDown = false
+
         root.removeAllViews()
-        root.addView(view, MATCH_PARENT, MATCH_PARENT)
+        root.addView(
+            column,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
 
         val s = TerminalSession(args[0], filesDir.absolutePath, args, env, 2000, this)
         session = s
         view.attachSession(s)
         view.requestFocus()
+        view.postDelayed({ showKeyboard() }, 350)
     }
 
     private fun restartSession() {
@@ -103,13 +134,67 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
         session = null
         terminalView = null
         root.removeAllViews()
-        root.addView(status, MATCH_PARENT, MATCH_PARENT)
+        root.addView(status, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        status.setOnClickListener(null)
         status.text = "正在重新启动…"
         startSession()
     }
 
     override fun onBackPressed() {
         moveTaskToBack(true)
+    }
+
+    // ------------------------------------------------------------------ soft keyboard
+
+    private fun imm(): InputMethodManager =
+        getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+
+    private fun showKeyboard() {
+        val view = terminalView ?: return
+        view.requestFocus()
+        // Termux passes 0 (not SHOW_IMPLICIT): several IMEs ignore SHOW_IMPLICIT requests.
+        view.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            imm().showSoftInput(view, 0)
+            keyboardShownOnce = true
+        }, 80)
+    }
+
+    private fun toggleKeyboard() {
+        val view = terminalView ?: return
+        val imm = imm()
+        if (imm.isActive(view)) {
+            imm.hideSoftInputFromWindow(view.windowToken, 0)
+        } else {
+            view.requestFocus()
+            imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
+            keyboardShownOnce = true
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && keyboardShownOnce) {
+            terminalView?.postDelayed({ showKeyboard() }, 100)
+        }
+    }
+
+    // ------------------------------------------------------------------ ExtraKeysBar.Listener
+
+    override fun onExtraKey(bytes: ByteArray) {
+        session?.write(bytes, 0, bytes.size)
+    }
+
+    override fun onCtrlStateChanged(pressed: Boolean) {
+        ctrlDown = pressed
+    }
+
+    override fun onAltStateChanged(pressed: Boolean) {
+        altDown = pressed
+    }
+
+    override fun onKeyboardToggle() {
+        toggleKeyboard()
     }
 
     // ------------------------------------------------------------------ TerminalViewClient
@@ -128,8 +213,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     }
 
     override fun onSingleTapUp(e: MotionEvent) {
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        terminalView?.let { imm.showSoftInput(it, InputMethodManager.SHOW_IMPLICIT) }
+        showKeyboard()
     }
 
     override fun shouldBackButtonBeMappedToEscape(): Boolean = false
@@ -140,8 +224,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean = false
     override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
     override fun onLongPress(event: MotionEvent): Boolean = false
-    override fun readControlKey(): Boolean = false
-    override fun readAltKey(): Boolean = false
+    override fun readControlKey(): Boolean = ctrlDown
+    override fun readAltKey(): Boolean = altDown
     override fun readShiftKey(): Boolean = false
     override fun readFnKey(): Boolean = false
     override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
@@ -158,10 +242,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient {
     override fun onSessionFinished(finishedSession: TerminalSession) {
         if (finishedSession === session) {
             val code = finishedSession.exitStatus
-            Toast.makeText(this, "会话已结束（退出码 $code），点按标题栏可重启", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "会话已结束（退出码 $code）", Toast.LENGTH_LONG).show()
             runOnUiThread {
                 root.removeAllViews()
-                root.addView(status, MATCH_PARENT, MATCH_PARENT)
+                root.addView(status, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                 status.text = "会话已结束（退出码 $code）\n点按此处重新启动"
                 status.setOnClickListener { restartSession() }
             }
