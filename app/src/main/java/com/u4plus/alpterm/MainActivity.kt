@@ -107,6 +107,11 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         val env = ProotLauncher.env(this)
 
         val view = TerminalView(this, null).apply {
+            // Termux sets android:focusableInTouchMode="true" on its TerminalView. Without
+            // it requestFocus() fails, onCreateInputConnection() is never called and the IME
+            // shows up while every committed character is dropped.
+            isFocusable = true
+            isFocusableInTouchMode = true
             setTerminalViewClient(this@MainActivity)
             setTextSize(fontSizePx)
         }
@@ -200,7 +205,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
 
     // ------------------------------------------------------------------ ExtraKeysBar.Listener
 
-    override fun onExtraKey(bytes: ByteArray) {
+    override fun onExtraKey(text: String) {
+        val bytes = text.toByteArray(Charsets.UTF_8)
         session?.write(bytes, 0, bytes.size)
     }
 

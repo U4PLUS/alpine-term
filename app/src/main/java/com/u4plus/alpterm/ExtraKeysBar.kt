@@ -2,96 +2,149 @@ package com.u4plus.alpterm
 
 import android.content.Context
 import android.graphics.Color
+import android.util.TypedValue
 import android.view.Gravity
-import android.view.ViewGroup
-import android.widget.HorizontalScrollView
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Termux-style extra keys bar: ESC, CTRL, ALT, TAB, arrows and a soft-keyboard toggle.
+ * Extra key bar laid out like Termux's default `extra-keys` property:
  *
- * The bar never takes focus, so tapping a key does not close the keyboard. CTRL and ALT
- * are sticky toggles, matching Termux behaviour.
+ *   [['ESC','/',{key: '-', popup: '|'},'HOME','UP','END','PGUP'],
+ *    ['TAB','CTRL','ALT','LEFT','DOWN','RIGHT','PGDN']]
+ *
+ * plus a keyboard toggle key. Keys are plain views that never take focus, so tapping
+ * them keeps the IME (and text input) attached to the TerminalView.
  */
-class ExtraKeysBar(context: Context) : HorizontalScrollView(context) {
+class ExtraKeysBar(context: Context) : LinearLayout(context) {
 
     interface Listener {
-        fun onExtraKey(bytes: ByteArray)
-        fun onCtrlStateChanged(pressed: Boolean)
-        fun onAltStateChanged(pressed: Boolean)
+        fun onExtraKey(text: String)
+        fun onCtrlStateChanged(active: Boolean)
+        fun onAltStateChanged(active: Boolean)
         fun onKeyboardToggle()
     }
 
     var listener: Listener? = null
 
-    private val row = LinearLayout(context)
+    private var ctrlActive = false
+    private var altActive = false
     private lateinit var ctrlKey: TextView
     private lateinit var altKey: TextView
-    private var ctrlPressed = false
-    private var altPressed = false
+
+    private data class Key(val label: String, val send: String, val popup: String? = null)
 
     init {
-        isHorizontalScrollBarEnabled = false
-        setBackgroundColor(Color.parseColor("#101410"))
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        orientation = VERTICAL
+        setBackgroundColor(0xFF181818.toInt())
+        isFocusable = false
+        isFocusableInTouchMode = false
 
-        addKey("ESC") { listener?.onExtraKey(byteArrayOf(0x1b)) }
-        ctrlKey = addKey("CTRL") {
-            ctrlPressed = !ctrlPressed
-            paint(ctrlKey, ctrlPressed)
-            listener?.onCtrlStateChanged(ctrlPressed)
-        }
-        altKey = addKey("ALT") {
-            altPressed = !altPressed
-            paint(altKey, altPressed)
-            listener?.onAltStateChanged(altPressed)
-        }
-        addKey("TAB") { listener?.onExtraKey(byteArrayOf(0x09)) }
-        addKey("↑") { listener?.onExtraKey("\u001b[A".toByteArray()) }
-        addKey("↓") { listener?.onExtraKey("\u001b[B".toByteArray()) }
-        addKey("←") { listener?.onExtraKey("\u001b[D".toByteArray()) }
-        addKey("→") { listener?.onExtraKey("\u001b[C".toByteArray()) }
-        addKey("⌨") { listener?.onKeyboardToggle() }
+        addRow(
+            listOf(
+                key(Key("ESC", "\u001b")),
+                key(Key("/", "/")),
+                key(Key("-", "-", "|")),
+                key(Key("HOME", "\u001b[H")),
+                key(Key("UP", "\u001b[A")),
+                key(Key("END", "\u001b[F")),
+                key(Key("PGUP", "\u001b[5~"))
+            )
+        )
+
+        ctrlKey = key(Key("CTRL", ""))
+        altKey = key(Key("ALT", ""))
+        ctrlKey.setOnClickListener { setCtrl(!ctrlActive) }
+        altKey.setOnClickListener { setAlt(!altActive) }
+
+        addRow(
+            listOf(
+                key(Key("TAB", "\t")),
+                ctrlKey,
+                altKey,
+                key(Key("LEFT", "\u001b[D")),
+                key(Key("DOWN", "\u001b[B")),
+                key(Key("RIGHT", "\u001b[C")),
+                key(Key("PGDN", "\u001b[6~")),
+                key(Key("\u2328", "")).also { kb ->
+                    kb.contentDescription = "Show or hide keyboard"
+                    kb.setOnClickListener { listener?.onKeyboardToggle() }
+                }
+            )
+        )
     }
 
-    private fun addKey(label: String, onClick: () -> Unit): TextView {
-        val tv = TextView(context).apply {
-            text = label
-            setTextColor(Color.parseColor("#7EE787"))
-            textSize = 13f
+    fun readCtrl(): Boolean = ctrlActive
+
+    fun readAlt(): Boolean = altActive
+
+    /** Clears sticky modifiers, e.g. when a new session starts. */
+    fun reset() {
+        setCtrl(false)
+        setAlt(false)
+    }
+
+    private fun setCtrl(active: Boolean) {
+        ctrlActive = active
+        styleToggle(ctrlKey, active)
+        listener?.onCtrlStateChanged(active)
+    }
+
+    private fun setAlt(active: Boolean) {
+        altActive = active
+        styleToggle(altKey, active)
+        listener?.onAltStateChanged(active)
+    }
+
+    private fun styleToggle(view: TextView, active: Boolean) {
+        view.setBackgroundColor(if (active) 0xFF7F7F7F.toInt() else 0xFF2A2A2A.toInt())
+        view.setTextColor(if (active) 0xFF80DEEA.toInt() else 0xFFE6E6E6.toInt())
+    }
+
+    private fun addRow(keys: List<TextView>) {
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(MATCH_PARENT, dp(34))
+        }
+        for (k in keys) {
+            k.layoutParams = LayoutParams(0, MATCH_PARENT, 1f)
+            row.addView(k)
+        }
+        addView(row)
+    }
+
+    private fun key(key: Key): TextView {
+        val view = TextView(context).apply {
+            text = key.label
             gravity = Gravity.CENTER
-            val h = dp(9)
-            val v = dp(5)
-            setPadding(h, v, h, v)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(0xFFE6E6E6.toInt())
+            setBackgroundColor(0xFF2A2A2A.toInt())
             isFocusable = false
             isFocusableInTouchMode = false
             isClickable = true
-            setOnClickListener { onClick() }
+            setPadding(dp(1), 0, dp(1), 0)
+            layoutParams = LayoutParams(0, MATCH_PARENT, 1f)
         }
-        row.addView(
-            tv,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        return tv
-    }
-
-    private fun paint(key: TextView, on: Boolean) {
-        key.setBackgroundColor(if (on) Color.parseColor("#2E7D32") else Color.TRANSPARENT)
+        view.setOnClickListener {
+            listener?.onExtraKey(key.send)
+        }
+        if (key.popup != null) {
+            view.setOnLongClickListener {
+                listener?.onExtraKey(key.popup!!)
+                true
+            }
+        }
+        return view
     }
 
     private fun dp(value: Int): Int =
-        (value * resources.displayMetrics.density).toInt()
+        (value * resources.displayMetrics.density + 0.5f).toInt()
 
-    fun reset() {
-        ctrlPressed = false
-        altPressed = false
-        paint(ctrlKey, false)
-        paint(altKey, false)
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(dp(68), MeasureSpec.EXACTLY))
     }
 }
