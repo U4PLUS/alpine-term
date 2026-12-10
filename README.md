@@ -8,7 +8,7 @@
 
 ## 状态
 
-`v0.1` 早期版：可用的终端 + Alpine 容器，另带一个无图形的 QEMU x86_64 虚拟机分支。
+可用的终端 + Alpine 容器，以及一个无图形的 QEMU x86_64 虚拟机——现在是两个独立的 APK。
 仅提供 `arm64-v8a`（绝大多数近几年的手机）。
 
 ## 安装
@@ -37,26 +37,44 @@
   `ls /sdcard`、`cp` 文件。
 - `apk` 源默认指向清华 TUNA 镜像（`https://mirrors.tuna.tsinghua.edu.cn/alpine/`），
   可按需改 `/etc/apk/repositories`。
-- 标题栏右侧 **「日志」** 显示持久化运行日志（时间戳、QEMU 命令行、退出码、会话末尾输出），
+- 标题栏右侧 **「更多」→「日志」** 显示持久化运行日志（时间戳、QEMU 命令行、退出码、会话末尾输出），
   可一键复制或清空；每个会话结束时终端转录另存为 `files/logs/session-*.log`。
+
+## 两个独立的 App
+
+仓库现在构建两个互不依赖的 APK，共用终端界面但各自只打包必需的载荷：
+
+| APK | 包名 | 内容 |
+|-----|------|------|
+| `alpine-term.apk` | `com.u4plus.alpterm` | PRoot 容器（proot + Alpine minirootfs） |
+| `alpine-term-qemu.apk` | `com.u4plus.alpterm.qemu` | QEMU 虚拟机（静态 QEMU + 固件），不含 PRoot |
+
+两者可以同时安装。对应 Gradle flavor：`proot` / `qemu`。
 
 ## QEMU 虚拟机（x86_64）
 
-顶部标签可在 **PRoot 容器** 与 **QEMU 虚拟机** 之间切换。
-
 - QEMU（静态、aarch64）与固件直接打包在 APK 内，首次启动解压到 `filesDir/qemu/`。
-- 虚拟机磁盘是 `filesDir/vm/disk.qcow2`（稀疏 qcow2，默认 8 GB），只占用实际写入量。
-- 首次进入虚拟机标签会**在线下载最新版 Alpine virt ISO**（解析镜像站的
-  `latest-stable`，并校验 SHA256）。ISO 的 syslinux 配置没有 `console=ttyS0`，
-  直接 `-boot d` 会让串口停在 `boot:` 看不到任何输出，所以 App 从 ISO 里取出
-  `/boot/vmlinuz-virt` 与 `/boot/initramfs-virt`，用 `-kernel/-initrd -append
-  "console=ttyS0 … alpine_dev=cdrom"` 启动，ISO 继续以光盘形式提供软件包。
-- 在 live 环境里执行 `setup-alpine`，磁盘选 `/dev/vda`、模式选 `sys`。
-- 安装完成后退出 QEMU（串口下 `Ctrl-A` 然后 `x`），在 App 里点 **“安装完成，删除镜像”**：
-  ISO 会被删除，之后从虚拟磁盘启动。**安装镜像不会留在手机上。**
-- QEMU 的串口直接接在当前终端里：键盘、扩展键、复制粘贴都可用。
+- 虚拟机磁盘是 `filesDir/vm/disk.qcow2`（稀疏 qcow2，默认 8 GB，可在设置里改），只占用实际写入量。
+- **启动前会询问从哪里启动**：光盘（安装 / 救援）或硬盘（已安装的系统）。App 会记住上次选择，
+  也可以在「更多」→「重新选择启动方式」里改。
+- 首次选光盘会**在线下载最新版 Alpine virt ISO**（解析镜像站的 `latest-stable`，并校验 SHA256）。
+  ISO 的 syslinux 配置没有 `console=ttyS0`，直接 `-boot d` 会让串口停在 `boot:` 看不到任何输出，
+  所以 App 从 ISO 里取出 `/boot/vmlinuz-virt` 与 `/boot/initramfs-virt`，用
+  `-kernel/-initrd -append "console=ttyS0 … alpine_dev=cdrom"` 启动，ISO 继续以光盘形式提供软件包。
+- 在 live 环境里执行 `setup-alpine`：`us` → 主机名随意 → `eth0` + `dhcp` → 镜像站选 TUNA →
+  磁盘选 `/dev/vda` → **`Enter where to store configs` 答 `none`（这是配置文件位置，不是磁盘）** →
+  `How would you like to use it?` 答 `sys` → 确认擦除答 `y`。
+- 安装完成后退出 QEMU（串口下 `Ctrl-A` 然后 `x`）：选「安装完成，删除镜像」或重新选「硬盘启动」。
+  ISO 会被删除，kernel/initramfs 保留下来用于带串口输出地引导已安装系统
+  （`root=/dev/vda3`，对应 `setup-alpine` 的 `sys` 布局）。
+- 硬盘启动时可以用 `-boot c` 之外的这条路径，所以内核日志同样出现在终端里；
+  若 kernel/initramfs 被清理掉了，则回退为普通 `-boot c`（内核阶段无输出，但 getty 会打印登录提示）。
+- QEMU 的串口直接接在当前终端里：键盘、扩展键（两行 Termux 风格按键）、复制粘贴都可用。
 - 唯一的加速是 TCG（无 KVM），CPU 性能约为原生的 1/5 到 1/20，开机需要几十秒。
-- 网络是 QEMU user-mode（guest 内 `10.0.2.15`，自带 DHCP/DNS），端口转发暂未开放。
+- 网络是 QEMU user-mode NAT（guest 内 `10.0.2.15`，自带 DHCP/DNS），**不是桥接**：
+  局域网设备访问不到 guest，除非在设置页里加端口映射（`手机端口:客户机端口`，如 `8080:80`、`2222:22`）。
+- 长按标题栏右侧 **「更多」** 打开设置页：内存、CPU 核心数、硬盘大小、端口映射。
+- 「更多」短按是菜单（日志 / 设置 / 重新选择启动方式）。
 - 会话以非 0 退出码结束（例如 QEMU 启动失败）时，App 不会提示“安装完成”，
   而是显示退出码并引导打开「日志」，其中会附上 QEMU 报错和终端末尾输出。
 
@@ -75,11 +93,11 @@ Andronix 同理）能工作的前提。
 需要 JDK 17、Android SDK（compileSdk 34）、NDK `26.3.11579264`。
 
 ```bash
-bash scripts/fetch-assets.sh     # 下载固定版本/校验和的 proot、依赖库、Alpine minirootfs 与 QEMU
-./gradlew :app:assembleRelease
+bash scripts/fetch-assets.sh all        # 或 proot / qemu，只取某个 flavor 的载荷
+./gradlew :app:assembleProotRelease :app:assembleQemuRelease
 ```
 
-产物在 `app/build/outputs/apk/release/`。`scripts/fetch-assets.sh` 会把资产缓存在
+产物在 `app/build/outputs/apk/{proot,qemu}/release/`。`scripts/fetch-assets.sh` 会把资产缓存在
 `.cache/`，重复构建不会重复下载；资产被 `.gitignore` 忽略，CI 每次按缓存键获取。
 
 CI（`.github/workflows/build.yml`）在 push 到 `main`、推送 `v*` 标签或手动触发时构建；
@@ -88,17 +106,19 @@ CI（`.github/workflows/build.yml`）在 push 到 `main`、推送 `v*` 标签或
 ## 架构
 
 ```
-APK
+APK (proot flavor)
 ├── assets/bootstrap.tar.gz   Termux 版 proot + loader + libtalloc + libandroid-shmem
-├── assets/alpine.tar.gz      Alpine 3.25 minirootfs (aarch64)
-└── assets/qemu.bin           静态 QEMU 9.2.3 (x86_64 target) + SeaBIOS 固件，gzip tar
+└── assets/alpine.tar.gz      Alpine 3.25 minirootfs (aarch64)
+
+APK (qemu flavor)
+└── assets/qemu.bin           静态 QEMU 11.1.4 (x86_64 target) + SeaBIOS 1.17 固件，gzip tar
         │  首次启动解压到 filesDir/
         ▼
 filesDir/usr/     宿主层：proot 及其动态库
 filesDir/rootfs/  发行版层：Alpine
 filesDir/qemu/    静态 qemu-system-x86_64 / qemu-img / share/qemu 固件
 filesDir/vm/      disk.qcow2 虚拟磁盘
-filesDir/iso/     安装用 ISO（安装完成后删除）
+filesDir/iso/     安装用 ISO（安装完成后删除）与提取出的 vmlinuz / initramfs
 filesDir/etc/resolv.conf  →  bind 进 guest 的 /etc/resolv.conf
 ```
 
@@ -119,7 +139,8 @@ proot --link2symlink -0 --kill-on-exit -r rootfs \
 ## 已知限制
 
 - 终端界面；PRoot 模式没有 X11 / VNC / 图形界面，QEMU 模式同理（只有串口）。
-- QEMU 只能跑 TCG，性能有限；虚拟机磁盘固定 8 GB 稀疏文件，暂不支持改大小。
+- QEMU 只能跑 TCG，性能有限；磁盘大小在设置里配置，只对尚未创建的磁盘生效。
+- 虚拟机是 NAT，默认外部不可访问；需要局域网访问请配端口映射。
 - 无 root 下 `ping` 不可用（缺 `CAP_NET_RAW`），这是 Android 限制。
 - Android 12+ 的 Phantom Process Killer 可能杀掉容器内的多个子进程；如在编译等场景遇到，
   可执行：

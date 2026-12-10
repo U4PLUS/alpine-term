@@ -12,13 +12,38 @@ android {
         applicationId = "com.u4plus.alpterm"
         minSdk = 26
         targetSdk = 28
-        versionCode = 11
-        versionName = "0.2.0"
+        versionCode = 12
+        versionName = "0.3.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
+
+    // Two independent apps: the PRoot container and the QEMU virtual machine share the
+    // terminal UI but nothing else, so each ships only its own payload (a QEMU-only
+    // build carries no PRoot bootstrap/rootfs, and the PRoot build carries no QEMU).
+    flavorDimensions += "mode"
+    productFlavors {
+        create("proot") {
+            dimension = "mode"
+            applicationId = "com.u4plus.alpterm"
+            versionNameSuffix = "-proot"
+            resValue("string", "app_name", "Alpine Term")
+            buildConfigField("boolean", "WITH_PROOT", "true")
+            buildConfigField("boolean", "WITH_QEMU", "false")
+        }
+        create("qemu") {
+            dimension = "mode"
+            applicationId = "com.u4plus.alpterm.qemu"
+            versionNameSuffix = "-qemu"
+            resValue("string", "app_name", "Alpine Term QEMU")
+            buildConfigField("boolean", "WITH_PROOT", "false")
+            buildConfigField("boolean", "WITH_QEMU", "true")
+        }
+    }
+
+    buildFeatures { buildConfig = true }
 
     signingConfigs {
         create("release") {

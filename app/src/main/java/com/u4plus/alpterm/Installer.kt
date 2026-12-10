@@ -22,8 +22,12 @@ object Installer {
     /** TUNA mirror, much faster than the default CDN from mainland China. */
     private const val TUNA_BASE = "https://mirrors.tuna.tsinghua.edu.cn/alpine"
 
-    fun isInstalled(context: Context): Boolean =
-        File(context.filesDir, MARKER).exists() && File(context.filesDir, "usr/bin/proot").exists()
+    fun isInstalled(context: Context): Boolean {
+        // The QEMU flavor has no container: it is ready as soon as the app starts.
+        if (!BuildConfig.WITH_PROOT) return true
+        return File(context.filesDir, MARKER).exists() &&
+            File(context.filesDir, "usr/bin/proot").exists()
+    }
 
     /**
      * A previously extracted QEMU is only reused when its stamp matches the build
@@ -40,11 +44,13 @@ object Installer {
     }
 
     fun isQemuReady(context: Context): Boolean =
-        File(context.filesDir, "qemu/bin/qemu-system-x86_64").exists() &&
+        BuildConfig.WITH_QEMU &&
+            File(context.filesDir, "qemu/bin/qemu-system-x86_64").exists() &&
             qemuStampMatches(context)
 
     /** Version of the extracted QEMU, for logs; null when nothing usable is there. */
     fun qemuInstalledVersion(context: Context): String? {
+        if (!BuildConfig.WITH_QEMU) return null
         if (!File(context.filesDir, "qemu/bin/qemu-system-x86_64").exists()) return null
         val stamp = qemuStamp(context)
         return runCatching { stamp.readText().trim() }.getOrNull() ?: "(unstamped)"
@@ -59,22 +65,24 @@ object Installer {
         tmp.mkdirs()
         etc.mkdirs()
 
-        if (!File(usr, "bin/proot").exists()) {
-            progress("解压 PRoot 运行环境…")
-            usr.mkdirs()
-            unpack(context, listOf("bootstrap.tar.gz", "bootstrap.tar"), usr)
+        if (BuildConfig.WITH_PROOT) {
+            if (!File(usr, "bin/proot").exists()) {
+                progress("解压 PRoot 运行环境…")
+                usr.mkdirs()
+                unpack(context, listOf("bootstrap.tar.gz", "bootstrap.tar"), usr)
+            }
+
+            if (!File(rootfs, "etc/alpine-release").exists()) {
+                progress("解压 Alpine rootfs…")
+                rootfs.mkdirs()
+                unpack(context, listOf("alpine.tar.gz", "alpine.tar"), rootfs)
+            }
+
+            progress("配置 DNS…")
+            writeResolvConf(context)
+
+            ensureConfigured(context)
         }
-
-        if (!File(rootfs, "etc/alpine-release").exists()) {
-            progress("解压 Alpine rootfs…")
-            rootfs.mkdirs()
-            unpack(context, listOf("alpine.tar.gz", "alpine.tar"), rootfs)
-        }
-
-        progress("配置 DNS…")
-        writeResolvConf(context)
-
-        ensureConfigured(context)
 
         installQemu(context, progress)
 
@@ -83,6 +91,7 @@ object Installer {
 
     /** Unpacks the bundled static QEMU (binary + firmware), replacing any older copy. */
     fun installQemu(context: Context, progress: (String) -> Unit) {
+        if (!BuildConfig.WITH_QEMU) return
         if (isQemuReady(context)) return
         val dest = File(context.filesDir, "qemu")
         if (dest.exists()) {

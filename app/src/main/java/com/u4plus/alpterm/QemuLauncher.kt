@@ -9,7 +9,7 @@ import java.io.File
  */
 object QemuLauncher {
 
-    const val DISK_GB = 8
+    enum class BootSource { CDROM, HARD_DISK }
 
     /**
      * Verified on-device command line: the ISO's own initramfs mounts the CD as boot
@@ -18,21 +18,31 @@ object QemuLauncher {
     private const val INSTALL_CMDLINE =
         "console=ttyS0,115200 modules=loop,squashfs,sr_mod,sd-mod,usb-storage alpine_dev=cdrom"
 
+    /**
+     * Booting the installed system with the ISO's kernel instead of letting extlinux do
+     * it, for the same reason: setup-disk writes no `console=ttyS0`, so a plain
+     * `-boot c` shows nothing at all until getty starts. setup-alpine "sys" always
+     * creates vda1=/boot, vda2=swap, vda3=root.
+     */
+    private const val HDD_CMDLINE =
+        "console=ttyS0,115200 root=/dev/vda3 rw modules=loop,squashfs,sd-mod,usb-storage"
+
     fun diskFile(context: Context): File = File(context.filesDir, "vm/disk.qcow2")
 
     fun installedMarker(context: Context): File = File(context.filesDir, "vm/installed")
 
     fun isInstalled(context: Context): Boolean = installedMarker(context).isFile
 
-    /** Creates the sparse qcow2 disk on first use. */
+    /** Creates the sparse qcow2 disk on first use, using the configured size. */
     fun ensureDisk(context: Context) {
         val disk = diskFile(context)
         if (disk.isFile && disk.length() > 0) return
         disk.parentFile?.mkdirs()
         val img = File(context.filesDir, "qemu/bin/qemu-img")
         if (!img.isFile) throw IllegalStateException("qemu-img 缺失，QEMU 未正确解压")
+        val sizeGb = QemuSettings.diskGb(context)
         val proc = ProcessBuilder(
-            img.absolutePath, "create", "-f", "qcow2", disk.absolutePath, "${DISK_GB}G"
+            img.absolutePath, "create", "-f", "qcow2", disk.absolutePath, "${sizeGb}G"
         ).redirectErrorStream(true).start()
         val output = proc.inputStream.bufferedReader().use { it.readText() }
         val code = proc.waitFor()
@@ -41,8 +51,14 @@ object QemuLauncher {
         }
     }
 
-    fun args(context: Context, install: Boolean): Array<String> {
+    private fun kernelFile(context: Context): File = File(context.filesDir, "iso/vmlinuz")
+
+    private fun initrdFile(context: Context): File = File(context.filesDir, "iso/initramfs")
+
+    fun args(context: Context, source: BootSource): Array<String> {
         val files = context.filesDir.absolutePath
+        val netdev = mutableListOf("user,id=n0")
+        netdev += QemuSettings.hostFwdOptions(context)
         val args = mutableListOf(
             "$files/qemu/bin/qemu-system-x86_64",
             "-L", "$files/qemu/share/qemu",
@@ -52,27 +68,36 @@ object QemuLauncher {
             // after syslinux hands over and the serial console stays silent while
             // both vCPUs spin at 100%.
             "-cpu", "max",
-            "-m", "1024",
-            "-smp", "2",
+            "-m", QemuSettings.memMb(context).toString(),
+            "-smp", QemuSettings.cpus(context).toString(),
             "-accel", "tcg,thread=multi",
             "-display", "none",
             "-serial", "mon:stdio",
-            "-netdev", "user,id=n0",
+            "-netdev", netdev.joinToString(","),
             "-device", "virtio-net-pci,netdev=n0",
             "-drive", "file=$files/vm/disk.qcow2,if=virtio,format=qcow2"
         )
-        if (install) {
-            // Boot the ISO's own kernel/initramfs instead of letting syslinux do it:
-            // the ISO's cmdline has no `console=ttyS0`, so a plain `-boot d` leaves our
-            // serial terminal at the "boot:" prompt with no kernel output at all.
-            args += listOf(
-                "-cdrom", "$files/iso/alpine-virt.iso",
-                "-kernel", "$files/iso/vmlinuz",
-                "-initrd", "$files/iso/initramfs",
-                "-append", INSTALL_CMDLINE
-            )
-        } else {
-            args += listOf("-boot", "c")
+        val haveKernel = kernelFile(context).isFile && initrdFile(context).isFile
+        when {
+            source == BootSource.CDROM -> {
+                // Boot the ISO's own kernel/initramfs instead of letting syslinux do it:
+                // the ISO's cmdline has no `console=ttyS0`, so a plain `-boot d` leaves
+                // our serial terminal at the "boot:" prompt with no kernel output at all.
+                args += listOf(
+                    "-cdrom", "$files/iso/alpine-virt.iso",
+                    "-kernel", "$files/iso/vmlinuz",
+                    "-initrd", "$files/iso/initramfs",
+                    "-append", INSTALL_CMDLINE
+                )
+            }
+            haveKernel -> {
+                args += listOf(
+                    "-kernel", "$files/iso/vmlinuz",
+                    "-initrd", "$files/iso/initramfs",
+                    "-append", HDD_CMDLINE
+                )
+            }
+            else -> args += listOf("-boot", "c")
         }
         return args.toTypedArray()
     }

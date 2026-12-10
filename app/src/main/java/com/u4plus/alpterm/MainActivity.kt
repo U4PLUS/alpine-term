@@ -11,12 +11,14 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -47,12 +49,15 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     private lateinit var extraKeys: ExtraKeysBar
     private var statusText: TextView? = null
     private var logOverlay: View? = null
+    private var sheetOverlay: View? = null
     private var terminalView: TerminalView? = null
     private var session: TerminalSession? = null
-    private var mode = Mode.PROOT
+    private var mode = if (BuildConfig.WITH_PROOT) Mode.PROOT else Mode.QEMU
+    private var bootSource: QemuLauncher.BootSource? = null
     private var fontSizePx = 0
     private var ctrlDown = false
     private var altDown = false
+    private var shiftDown = false
     private var imeVisible = false
     private val visibleFrame = Rect()
 
@@ -74,18 +79,31 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         }
         tabProot = makeTab("PRoot 容器") { switchMode(Mode.PROOT) }
         tabQemu = makeTab("QEMU 虚拟机") { switchMode(Mode.QEMU) }
-        topBar.addView(tabProot, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        topBar.addView(tabQemu, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        val logButton = TextView(this).apply {
-            text = "日志"
+        if (BuildConfig.WITH_PROOT) {
+            topBar.addView(tabProot, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        }
+        if (BuildConfig.WITH_QEMU) {
+            topBar.addView(tabQemu, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        }
+        // Short press opens a small sheet (log / settings); long press jumps straight
+        // into the QEMU settings page.
+        val moreButton = TextView(this).apply {
+            text = "更多"
             textSize = 12f
             setTextColor(Color.parseColor("#80DEEA"))
             gravity = Gravity.CENTER
             val pad = (12 * resources.displayMetrics.density).toInt()
             setPadding(pad, 0, pad, 0)
-            setOnClickListener { showLog() }
+            setOnClickListener { showMenu() }
+            setOnLongClickListener {
+                showSettings()
+                true
+            }
         }
-        topBar.addView(logButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
+        topBar.addView(
+            moreButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)
+        )
 
         content = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         extraKeys = ExtraKeysBar(this).apply {
@@ -177,7 +195,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
 
     /** QEMU was added after 0.1.4, so existing installs get it extracted here. */
     private fun prepareEnvironment() {
-        if (Installer.isQemuReady(this)) {
+        if (!BuildConfig.WITH_QEMU || Installer.isQemuReady(this)) {
             prepareMode()
             return
         }
@@ -203,6 +221,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
 
     private fun switchMode(next: Mode) {
         if (mode == next) return
+        if (next == Mode.PROOT && !BuildConfig.WITH_PROOT) return
+        if (next == Mode.QEMU && !BuildConfig.WITH_QEMU) return
         stopSession()
         mode = next
         updateTabs()
@@ -223,7 +243,12 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
             prepareEnvironment()
             return
         }
-        if (!QemuLauncher.isInstalled(this) && !IsoManager.hasIso(this)) {
+        val source = bootSource
+        if (source == null) {
+            askBootSource()
+            return
+        }
+        if (source == QemuLauncher.BootSource.CDROM && !IsoManager.hasIso(this)) {
             promptIsoDownload()
             return
         }
@@ -231,9 +256,9 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         Thread {
             try {
                 QemuLauncher.ensureDisk(this)
-                if (!QemuLauncher.isInstalled(this)) IsoManager.ensureBootFiles(this)
-                val args = QemuLauncher.args(this, install = !QemuLauncher.isInstalled(this))
-                Logs.i(this, "qemu", "launch: " + args.joinToString(" "))
+                if (source == QemuLauncher.BootSource.CDROM) IsoManager.ensureBootFiles(this)
+                val args = QemuLauncher.args(this, source)
+                Logs.i(this, "qemu", "launch($source): " + args.joinToString(" "))
                 runOnUiThread {
                     if (mode == Mode.QEMU && !isFinishing) {
                         launch(args, QemuLauncher.env(this))
@@ -251,10 +276,57 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         }.start()
     }
 
+    /**
+     * Installing and running are two different boots, and nothing in the guest tells us
+     * which one the user wants (setup-alpine does not reboot, so the app cannot detect
+     * a finished install). Ask instead of guessing.
+     */
+    private fun askBootSource() {
+        val hasIso = IsoManager.hasIso(this)
+        val actions = ArrayList<Pair<String, () -> Unit>>()
+        if (hasIso) {
+            actions += "① 光盘启动（安装 / 救援）" to {
+                chooseBootSource(QemuLauncher.BootSource.CDROM)
+            }
+        }
+        if (QemuLauncher.isInstalled(this) || QemuLauncher.diskFile(this).isFile) {
+            actions += "② 硬盘启动（已安装的系统）" to {
+                chooseBootSource(QemuLauncher.BootSource.HARD_DISK)
+            }
+        }
+        if (!hasIso) {
+            actions += "下载最新版 Alpine 并安装" to {
+                bootSource = QemuLauncher.BootSource.CDROM
+                QemuSettings.setLastBootSource(this, QemuLauncher.BootSource.CDROM)
+                downloadIso()
+            }
+        }
+        actions += "查看日志" to { showLog() }
+        showStatus(
+            "从哪里启动？\n\n" +
+                "光盘启动：进入 live 环境运行 setup-alpine。\n" +
+                "硬盘启动：启动已安装到 /dev/vda 的系统。\n\n" +
+                "安装完成后先退出 live（Ctrl-A 再按 x），\n" +
+                "再选「硬盘启动」，App 会自动记住这个选择。",
+            actions
+        )
+    }
+
+    private fun chooseBootSource(source: QemuLauncher.BootSource) {
+        bootSource = source
+        QemuSettings.setLastBootSource(this, source)
+        Logs.i(this, "qemu", "boot source=$source")
+        startQemu()
+    }
+
     private fun promptIsoDownload() {
         showStatus(
             "Alpine 虚拟机\n\n尚未创建虚拟机。\n将在线下载最新版 Alpine virt ISO（约 70 MB），\n启动后通过 setup-alpine 安装到虚拟磁盘。\n\n安装完成后应用会自动删除 ISO。",
-            listOf("下载最新版并开始安装" to { downloadIso() })
+            listOf("下载最新版并开始安装" to {
+                bootSource = QemuLauncher.BootSource.CDROM
+                QemuSettings.setLastBootSource(this, QemuLauncher.BootSource.CDROM)
+                downloadIso()
+            })
         )
     }
 
@@ -291,6 +363,8 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         File(filesDir, "vm").mkdirs()
         QemuLauncher.installedMarker(this).writeText("installed")
         IsoManager.deleteIso(this)
+        bootSource = QemuLauncher.BootSource.HARD_DISK
+        QemuSettings.setLastBootSource(this, QemuLauncher.BootSource.HARD_DISK)
         Logs.i(this, "qemu", "install marked done, iso removed")
         Toast.makeText(this, "安装镜像已删除，改为从虚拟磁盘启动", Toast.LENGTH_SHORT).show()
         startQemu()
@@ -415,6 +489,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     }
 
     override fun onBackPressed() {
+        if (sheetOverlay != null) {
+            closeSheet()
+            return
+        }
         val overlay = logOverlay
         if (overlay != null) {
             root.removeView(overlay)
@@ -484,8 +562,202 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         logOverlay = overlay
     }
 
-    private fun copyText(text: String) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    // --------------------------------------------------------------- more / settings
+
+    private fun closeSheet() {
+        sheetOverlay?.let { root.removeView(it) }
+        sheetOverlay = null
+    }
+
+    private fun showMenu() {
+        closeSheet()
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        items += "日志" to {
+            closeSheet()
+            showLog()
+        }
+        if (BuildConfig.WITH_QEMU) {
+            items += "QEMU 设置（长按「更多」直接打开）" to {
+                closeSheet()
+                showSettings()
+            }
+            items += "重新选择启动方式" to {
+                bootSource = null
+                closeSheet()
+                askBootSource()
+            }
+        }
+        items += "关闭" to { closeSheet() }
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F0000000"))
+            setPadding(32, 48, 32, 48)
+        }
+        overlay.addView(TextView(this).apply {
+            text = "选项"
+            setTextColor(Color.parseColor("#7EE787"))
+            textSize = 17f
+            setPadding(0, 0, 0, 20)
+        })
+        for ((label, action) in items) {
+            overlay.addView(TextView(this).apply {
+                text = label
+                setTextColor(Color.parseColor("#DDDDDD"))
+                textSize = 15f
+                setPadding(0, 22, 0, 22)
+                setOnClickListener { action() }
+            })
+        }
+        root.addView(
+            overlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        sheetOverlay = overlay
+    }
+
+    /** Machine parameters: memory, vCPU count, disk size and slirp port forwards. */
+    private fun showSettings() {
+        if (!BuildConfig.WITH_QEMU) {
+            Toast.makeText(this, "这是 PRoot 容器版，没有虚拟机设置", Toast.LENGTH_SHORT).show()
+            return
+        }
+        closeSheet()
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F0000000"))
+            setPadding(32, 40, 32, 24)
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "QEMU 设置"
+                setTextColor(Color.parseColor("#7EE787"))
+                textSize = 17f
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        header.addView(TextView(this).apply {
+            text = "关闭"
+            setTextColor(Color.parseColor("#80DEEA"))
+            textSize = 13f
+            setPadding(20, 10, 20, 10)
+            setOnClickListener { closeSheet() }
+        })
+        overlay.addView(header)
+
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        fun field(label: String, value: String, hint: String, numeric: Boolean): EditText {
+            body.addView(TextView(this).apply {
+                text = label
+                setTextColor(Color.parseColor("#80DEEA"))
+                textSize = 14f
+                setPadding(0, 20, 0, 6)
+            })
+            val edit = EditText(this).apply {
+                setText(value)
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                setSingleLine(true)
+                if (numeric) inputType = InputType.TYPE_CLASS_NUMBER
+            }
+            body.addView(
+                edit,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+            body.addView(TextView(this).apply {
+                text = hint
+                setTextColor(Color.parseColor("#808080"))
+                textSize = 11f
+            })
+            return edit
+        }
+
+        val mem = field(
+            "内存（MB）", QemuSettings.memMb(this).toString(),
+            "256 – 4096，设备内存不足时建议 1024", numeric = true
+        )
+        val cpus = field(
+            "CPU 核心数", QemuSettings.cpus(this).toString(),
+            "1 – 4，TCG 下多核不一定更快", numeric = true
+        )
+        val disk = field(
+            "虚拟硬盘大小（GB）", QemuSettings.diskGb(this).toString(),
+            "2 – 64，只对尚未创建的磁盘生效", numeric = true
+        )
+        body.addView(TextView(this).apply {
+            text = "端口映射"
+            setTextColor(Color.parseColor("#80DEEA"))
+            textSize = 14f
+            setPadding(0, 20, 0, 6)
+        })
+        val fwd = EditText(this).apply {
+            setText(QemuSettings.portForwards(this@MainActivity))
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setHint("8080:80")
+            setHintTextColor(Color.parseColor("#555555"))
+            minLines = 3
+            gravity = Gravity.TOP or Gravity.START
+        }
+        body.addView(
+            fwd,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        body.addView(TextView(this).apply {
+            text = "每行一条「手机端口:客户机端口」，可加 /udp。\n" +
+                "例如 2222:22 让局域网 ssh 到手机:2222，\n8080:80 让手机:8080 访问虚拟机里的网页服务。\n" +
+                "虚拟机是 NAT，没有映射的端口外部访问不到。"
+            setTextColor(Color.parseColor("#808080"))
+            textSize = 11f
+            setPadding(0, 8, 0, 8)
+        })
+        scroll.addView(body)
+        overlay.addView(
+            scroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        overlay.addView(TextView(this).apply {
+            text = "保存"
+            setTextColor(Color.parseColor("#7EE787"))
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setPadding(24, 26, 24, 26)
+            setOnClickListener {
+                QemuSettings.setMemMb(this@MainActivity, mem.text.toString().toIntOrNull() ?: QemuSettings.DEFAULT_MEM_MB)
+                QemuSettings.setCpus(this@MainActivity, cpus.text.toString().toIntOrNull() ?: QemuSettings.DEFAULT_CPUS)
+                QemuSettings.setDiskGb(this@MainActivity, disk.text.toString().toIntOrNull() ?: QemuSettings.DEFAULT_DISK_GB)
+                QemuSettings.setPortForwards(this@MainActivity, fwd.text.toString())
+                Logs.i(
+                    this@MainActivity, "qemu",
+                    "settings mem=${QemuSettings.memMb(this@MainActivity)}MB " +
+                        "cpus=${QemuSettings.cpus(this@MainActivity)} " +
+                        "disk=${QemuSettings.diskGb(this@MainActivity)}GB " +
+                        "fwd=${QemuSettings.hostFwdOptions(this@MainActivity)}"
+                )
+                Toast.makeText(this@MainActivity, "已保存，重新启动虚拟机后生效", Toast.LENGTH_SHORT).show()
+                closeSheet()
+            }
+        })
+        root.addView(
+            overlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        sheetOverlay = overlay
+    }
+
+    private fun copyText(text: String) {        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("alpterm", text))
     }
 
@@ -548,6 +820,10 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         altDown = pressed
     }
 
+    override fun onShiftStateChanged(pressed: Boolean) {
+        shiftDown = pressed
+    }
+
     override fun onKeyboardToggle() {
         toggleKeyboard()
     }
@@ -584,7 +860,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     override fun onLongPress(event: MotionEvent): Boolean = false
     override fun readControlKey(): Boolean = ctrlDown
     override fun readAltKey(): Boolean = altDown
-    override fun readShiftKey(): Boolean = false
+    override fun readShiftKey(): Boolean = shiftDown
     override fun readFnKey(): Boolean = false
     override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
     override fun onEmulatorSet() {}
@@ -638,32 +914,44 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
      * exit: QEMU uses exit code 1 for "could not start" (missing firmware, bad disk).
      */
     private fun onQemuSessionFinished(code: Int) {
-        val hasIso = IsoManager.hasIso(this)
-        val installed = QemuLauncher.isInstalled(this)
+        val source = bootSource ?: QemuLauncher.BootSource.CDROM
         when {
-            !installed && hasIso && code == 0 -> showStatus(
-                "安装会话已正常结束（退出码 0）。\n\n" +
-                    "如果你已在 setup-alpine 中完成安装并写入 /dev/vda，\n" +
-                    "点下面的按钮删除安装镜像并从虚拟磁盘启动。",
+            source == QemuLauncher.BootSource.CDROM && code == 0 -> showStatus(
+                "安装会话已结束（退出码 0）。\n\n" +
+                    "如果你已在 setup-alpine 里把系统写入 /dev/vda，\n" +
+                    "点下面第一个按钮删除安装镜像并直接从硬盘启动。",
                 listOf(
-                    "安装完成，删除镜像" to { finishInstall() },
-                    "继续安装（重新挂载镜像）" to { startQemu() },
+                    "安装完成，删除镜像并启动硬盘" to { finishInstall() },
+                    "继续用光盘（安装 / 救援）" to {
+                        chooseBootSource(QemuLauncher.BootSource.CDROM)
+                    },
                     "查看日志" to { showLog() }
                 )
             )
-            !installed && hasIso -> showStatus(
+            source == QemuLauncher.BootSource.CDROM -> showStatus(
                 "安装会话异常退出（退出码 $code）。\n\n" +
                     "这通常表示 QEMU 没能正常启动或中途出错，\n" +
                     "而不是安装完成。详细输出已写入日志（右上角\n" +
-                    "「日志」），其中最后的 QEMU 报错最关键。",
+                    "「更多」→「日志」），其中最后的 QEMU 报错最关键。",
                 listOf(
                     "查看日志" to { showLog() },
-                    "重新开始安装" to { startQemu() }
+                    "重新进入光盘" to {
+                        chooseBootSource(QemuLauncher.BootSource.CDROM)
+                    }
                 )
             )
             else -> showStatus(
                 "虚拟机已停止（退出码 $code）",
-                listOf("重新启动" to { startQemu() }, "查看日志" to { showLog() })
+                listOf(
+                    "重新启动硬盘" to {
+                        chooseBootSource(QemuLauncher.BootSource.HARD_DISK)
+                    },
+                    "重新选择启动方式" to {
+                        bootSource = null
+                        askBootSource()
+                    },
+                    "查看日志" to { showLog() }
+                )
             )
         }
     }

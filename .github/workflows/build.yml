@@ -37,18 +37,24 @@ jobs:
       - name: Fetch assets
         run: bash scripts/fetch-assets.sh
 
-      - name: Build APK
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+      - name: Build APKs
+        run: |
+          gradle :app:assembleProotRelease :app:assembleQemuRelease --no-daemon --stacktrace
 
-      - name: Upload APK
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: alpine-term-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: app/build/outputs/apk/*/release/*.apk
           if-no-files-found: error
 
-      - name: Prepare release asset
-        run: cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/alpine-term.apk
+      - name: Prepare release assets
+        run: |
+          set -e
+          out=app/build/outputs/apk
+          cp "$out/proot/release/app-proot-release.apk" "$out/alpine-term.apk"
+          cp "$out/qemu/release/app-qemu-release.apk" "$out/alpine-term-qemu.apk"
+          ls -l "$out"/alpine-term*.apk
 
       - name: Publish nightly pre-release
         if: github.ref == 'refs/heads/main'
@@ -59,19 +65,29 @@ jobs:
           body: |
             Automated build of commit ${{ github.sha }}.
 
-            Download (direct):
+            Two independent apps: the PRoot container and the QEMU virtual machine.
+
+            PRoot (direct):
             https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk
 
-            Download (accelerated):
+            QEMU (direct):
+            https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term-qemu.apk
+
+            Accelerated:
             https://gh-proxy.org/https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk
+            https://gh-proxy.org/https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term-qemu.apk
           prerelease: true
           make_latest: false
-          files: app/build/outputs/apk/release/alpine-term.apk
+          files: |
+            app/build/outputs/apk/alpine-term.apk
+            app/build/outputs/apk/alpine-term-qemu.apk
 
       - name: Publish tagged release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           prerelease: false
-          files: app/build/outputs/apk/release/alpine-term.apk
+          files: |
+            app/build/outputs/apk/alpine-term.apk
+            app/build/outputs/apk/alpine-term-qemu.apk
           generate_release_notes: true
