@@ -18,7 +18,7 @@ object Installer {
     private const val QEMU_ASSET = "qemu.bin"
     /** Must be bumped whenever the bundled qemu.bin changes: the extracted copy is
      *  only reused when this matches, otherwise filesDir/qemu is wiped and redone. */
-    private const val QEMU_VERSION = "9.2.3-r2"
+    private const val QEMU_VERSION = "11.1.4"
     /** TUNA mirror, much faster than the default CDN from mainland China. */
     private const val TUNA_BASE = "https://mirrors.tuna.tsinghua.edu.cn/alpine"
 
