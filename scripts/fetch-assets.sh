@@ -16,7 +16,7 @@ ASSETS="$ROOT/app/src/main/assets"
 CACHE="${CACHE_DIR:-$ROOT/.cache}"
 TERMUX_REPO="https://packages.termux.dev/apt/termux-main"
 ALPINE_REPO="https://dl-cdn.alpinelinux.org/alpine"
-QEMU_URL="https://github.com/U4PLUS/qemu-android/releases/download/v9.2.3/qemu-9.2.3-aarch64-android.tar.gz"
+QEMU_URL="https://github.com/U4PLUS/qemu-android/releases/download/v9.2.3-r2/qemu-9.2.3-aarch64-android.tar.gz"
 
 # --- 固定版本 ---------------------------------------------------------------
 PROOT_VER="5.1.107.104"
