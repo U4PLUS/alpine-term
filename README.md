@@ -37,6 +37,8 @@
   `ls /sdcard`、`cp` 文件。
 - `apk` 源默认指向清华 TUNA 镜像（`https://mirrors.tuna.tsinghua.edu.cn/alpine/`），
   可按需改 `/etc/apk/repositories`。
+- 标题栏右侧 **「日志」** 显示持久化运行日志（时间戳、QEMU 命令行、退出码、会话末尾输出），
+  可一键复制或清空；每个会话结束时终端转录另存为 `files/logs/session-*.log`。
 
 ## QEMU 虚拟机（x86_64）
 
@@ -52,6 +54,8 @@
 - QEMU 的串口直接接在当前终端里：键盘、扩展键、复制粘贴都可用。
 - 唯一的加速是 TCG（无 KVM），CPU 性能约为原生的 1/5 到 1/20，开机需要几十秒。
 - 网络是 QEMU user-mode（guest 内 `10.0.2.15`，自带 DHCP/DNS），端口转发暂未开放。
+- 会话以非 0 退出码结束（例如 QEMU 启动失败）时，App 不会提示“安装完成”，
+  而是显示退出码并引导打开「日志」，其中会附上 QEMU 报错和终端末尾输出。
 
 ## 为什么 targetSdk 是 28
 

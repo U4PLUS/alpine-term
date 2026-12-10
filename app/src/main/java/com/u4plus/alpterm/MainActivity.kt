@@ -8,16 +8,18 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.termux.terminal.TerminalEmulator
@@ -30,7 +32,6 @@ import java.io.File
 class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, ExtraKeysBar.Listener {
 
     companion object {
-        private const val TAG = "AlpineTerm"
         private const val MIN_FONT_PX = 8
         private const val MAX_FONT_PX = 80
         private const val REQ_STORAGE = 1001
@@ -45,6 +46,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     private lateinit var content: FrameLayout
     private lateinit var extraKeys: ExtraKeysBar
     private var statusText: TextView? = null
+    private var logOverlay: View? = null
     private var terminalView: TerminalView? = null
     private var session: TerminalSession? = null
     private var mode = Mode.PROOT
@@ -74,6 +76,16 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         tabQemu = makeTab("QEMU 虚拟机") { switchMode(Mode.QEMU) }
         topBar.addView(tabProot, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         topBar.addView(tabQemu, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        val logButton = TextView(this).apply {
+            text = "日志"
+            textSize = 12f
+            setTextColor(Color.parseColor("#80DEEA"))
+            gravity = Gravity.CENTER
+            val pad = (12 * resources.displayMetrics.density).toInt()
+            setPadding(pad, 0, pad, 0)
+            setOnClickListener { showLog() }
+        }
+        topBar.addView(logButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
 
         content = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         extraKeys = ExtraKeysBar(this).apply {
@@ -93,6 +105,13 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         )
         setContentView(root)
         updateTabs()
+
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (_: Throwable) {
+            "?"
+        }
+        Logs.i(this, "app", "start $version, sdk ${Build.VERSION.SDK_INT}, installed=${Installer.isInstalled(this)}")
 
         ensureStoragePermission()
 
@@ -129,9 +148,11 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
 
     private fun installEverything() {
         val tv = showStatus("正在安装 Alpine…\n首次启动需要几秒钟")
+        Logs.i(this, "install", "start")
         Thread {
             try {
                 Installer.install(this) { message -> runOnUiThread { tv.text = message } }
+                Logs.i(this, "install", "done")
                 runOnUiThread {
                     if (!isFinishing) {
                         showStatus("准备就绪…")
@@ -139,9 +160,12 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
                     }
                 }
             } catch (t: Throwable) {
-                Log.e(TAG, "install failed", t)
+                Logs.e(this, "install", "failed", t)
                 runOnUiThread {
-                    showStatus("安装失败：${t.message}\n\n清除应用数据后可重试。")
+                    showStatus(
+                        "安装失败：${t.message}\n\n点击「日志」查看详情。",
+                        listOf("查看日志" to { showLog() })
+                    )
                 }
             }
         }.start()
@@ -154,13 +178,17 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
             return
         }
         val tv = showStatus("正在解压 QEMU 运行环境…")
+        Logs.i(this, "qemu", "extract start")
         Thread {
             try {
                 Installer.installQemu(this) { message -> runOnUiThread { tv.text = message } }
+                Logs.i(this, "qemu", "extract done")
                 runOnUiThread { if (!isFinishing) prepareMode() }
             } catch (t: Throwable) {
-                Log.e(TAG, "qemu extract failed", t)
-                runOnUiThread { showStatus("QEMU 解压失败：${t.message}") }
+                Logs.e(this, "qemu", "extract failed", t)
+                runOnUiThread {
+                    showStatus("QEMU 解压失败：${t.message}", listOf("查看日志" to { showLog() }))
+                }
             }
         }.start()
     }
@@ -200,14 +228,20 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
             try {
                 QemuLauncher.ensureDisk(this)
                 val args = QemuLauncher.args(this, install = !QemuLauncher.isInstalled(this))
+                Logs.i(this, "qemu", "launch: " + args.joinToString(" "))
                 runOnUiThread {
                     if (mode == Mode.QEMU && !isFinishing) {
                         launch(args, QemuLauncher.env(this))
                     }
                 }
             } catch (t: Throwable) {
-                Log.e(TAG, "qemu start failed", t)
-                runOnUiThread { showStatus("虚拟机启动失败：${t.message}", listOf("重试" to { startQemu() })) }
+                Logs.e(this, "qemu", "start failed", t)
+                runOnUiThread {
+                    showStatus(
+                        "虚拟机启动失败：${t.message}",
+                        listOf("重试" to { startQemu() }, "查看日志" to { showLog() })
+                    )
+                }
             }
         }.start()
     }
@@ -224,6 +258,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         Thread {
             try {
                 val release = IsoManager.resolve()
+                Logs.i(this, "iso", "resolved ${release.version} ${release.file} size=${release.size} sha256=${release.sha256}")
                 runOnUiThread {
                     tv.text = "Alpine ${release.version}\n准备下载 ${release.size / 1024 / 1024} MB…"
                 }
@@ -232,11 +267,15 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
                         tv.text = "正在下载 Alpine ${release.version}…\n$percent%"
                     }
                 }
+                Logs.i(this, "iso", "downloaded ${release.file}")
                 runOnUiThread { if (mode == Mode.QEMU && !isFinishing) startQemu() }
             } catch (t: Throwable) {
-                Log.e(TAG, "iso download failed", t)
+                Logs.e(this, "iso", "download failed", t)
                 runOnUiThread {
-                    showStatus("下载失败：${t.message}", listOf("重试" to { downloadIso() }))
+                    showStatus(
+                        "下载失败：${t.message}",
+                        listOf("重试" to { downloadIso() }, "查看日志" to { showLog() })
+                    )
                 }
             }
         }.start()
@@ -247,6 +286,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         File(filesDir, "vm").mkdirs()
         QemuLauncher.installedMarker(this).writeText("installed")
         IsoManager.deleteIso(this)
+        Logs.i(this, "qemu", "install marked done, iso removed")
         Toast.makeText(this, "安装镜像已删除，改为从虚拟磁盘启动", Toast.LENGTH_SHORT).show()
         startQemu()
     }
@@ -283,12 +323,14 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         view.attachSession(s)
         view.requestFocus()
         view.postDelayed({ requestKeyboard() }, 350)
+        Logs.i(this, "session", "started ${if (mode == Mode.QEMU) "qemu" else "proot"}")
     }
 
     private fun stopSession() {
         val s = session
         session = null
         s?.finishIfRunning()
+        if (s != null) Logs.i(this, "session", "stopped by user")
         terminalView = null
         content.removeAllViews()
         extraKeys.visibility = LinearLayout.GONE
@@ -368,7 +410,78 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     }
 
     override fun onBackPressed() {
+        val overlay = logOverlay
+        if (overlay != null) {
+            root.removeView(overlay)
+            logOverlay = null
+            return
+        }
         moveTaskToBack(true)
+    }
+
+    /** Full-screen, scrollable view of the persistent log. */
+    private fun showLog() {
+        logOverlay?.let { root.removeView(it) }
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F0000000"))
+            setPadding(24, 24, 24, 24)
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "运行日志"
+                setTextColor(Color.parseColor("#7EE787"))
+                textSize = 15f
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        fun headerButton(label: String, action: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            setTextColor(Color.parseColor("#80DEEA"))
+            textSize = 13f
+            setPadding(20, 10, 20, 10)
+            setOnClickListener { action() }
+        }
+        header.addView(headerButton("复制") { copyText(Logs.readTail(this, 400 * 1024)) })
+        header.addView(headerButton("清空") {
+            Logs.clear(this)
+            showLog()
+        })
+        header.addView(headerButton("关闭") {
+            root.removeView(overlay)
+            logOverlay = null
+        })
+        overlay.addView(
+            header,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        val scroll = ScrollView(this)
+        val body = TextView(this).apply {
+            text = Logs.readTail(this@MainActivity)
+            setTextColor(Color.parseColor("#DDDDDD"))
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(0, 16, 0, 16)
+        }
+        scroll.addView(body)
+        overlay.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        // Start at the bottom: the newest lines are what matters.
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        root.addView(
+            overlay,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+        logOverlay = overlay
+    }
+
+    private fun copyText(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("alpterm", text))
     }
 
     // ------------------------------------------------------------------ soft keyboard
@@ -484,37 +597,74 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         session = null
         terminalView = null
         val code = finishedSession.exitStatus
+        val label = if (mode == Mode.QEMU) "qemu" else "proot"
+        val transcript = try {
+            finishedSession.getEmulator()?.getScreen()?.getTranscriptText()
+        } catch (t: Throwable) {
+            Logs.e(this, "session", "transcript dump failed", t)
+            null
+        }
+        val dump = Logs.dumpTranscript(this, label, transcript)
+        Logs.i(
+            this,
+            "session",
+            "$label finished, exit=$code" + (dump?.let { ", transcript=${it.name}" } ?: "")
+        )
+        val tail = transcript?.takeLast(4000)
+        if (code != 0 && !tail.isNullOrBlank()) {
+            // Keep the tail in the main log too, so "复制日志" alone is enough to
+            // report a failure without hunting for the transcript file.
+            Logs.i(this, "session", "transcript tail:\n$tail")
+        }
         runOnUiThread {
             when (mode) {
-                Mode.QEMU -> {
-                    if (!QemuLauncher.isInstalled(this) && IsoManager.hasIso(this)) {
-                        showStatus(
-                            "安装会话已结束（退出码 $code）。\n\n" +
-                                "如果你已在 setup-alpine 中完成安装并写入 /dev/vda，\n" +
-                                "点下面的按钮删除安装镜像并从虚拟磁盘启动。",
-                            listOf(
-                                "安装完成，删除镜像" to { finishInstall() },
-                                "继续安装（重新挂载镜像）" to { startQemu() }
-                            )
-                        )
-                    } else {
-                        showStatus(
-                            "虚拟机已停止（退出码 $code）",
-                            listOf("重新启动" to { startQemu() })
-                        )
-                    }
-                }
+                Mode.QEMU -> onQemuSessionFinished(code)
                 Mode.PROOT -> showStatus(
                     "会话已结束（退出码 $code）",
-                    listOf("重新启动" to { startProot() })
+                    listOf("重新启动" to { startProot() }, "查看日志" to { showLog() })
                 )
             }
         }
     }
 
+    /**
+     * A QEMU session can end for three very different reasons, and only one of them
+     * means the guest was installed. Never offer "installation done" for a non-zero
+     * exit: QEMU uses exit code 1 for "could not start" (missing firmware, bad disk).
+     */
+    private fun onQemuSessionFinished(code: Int) {
+        val hasIso = IsoManager.hasIso(this)
+        val installed = QemuLauncher.isInstalled(this)
+        when {
+            !installed && hasIso && code == 0 -> showStatus(
+                "安装会话已正常结束（退出码 0）。\n\n" +
+                    "如果你已在 setup-alpine 中完成安装并写入 /dev/vda，\n" +
+                    "点下面的按钮删除安装镜像并从虚拟磁盘启动。",
+                listOf(
+                    "安装完成，删除镜像" to { finishInstall() },
+                    "继续安装（重新挂载镜像）" to { startQemu() },
+                    "查看日志" to { showLog() }
+                )
+            )
+            !installed && hasIso -> showStatus(
+                "安装会话异常退出（退出码 $code）。\n\n" +
+                    "这通常表示 QEMU 没能正常启动或中途出错，\n" +
+                    "而不是安装完成。详细输出已写入日志（右上角\n" +
+                    "「日志」），其中最后的 QEMU 报错最关键。",
+                listOf(
+                    "查看日志" to { showLog() },
+                    "重新开始安装" to { startQemu() }
+                )
+            )
+            else -> showStatus(
+                "虚拟机已停止（退出码 $code）",
+                listOf("重新启动" to { startQemu() }, "查看日志" to { showLog() })
+            )
+        }
+    }
+
     override fun onCopyTextToClipboard(session: TerminalSession, text: String) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("terminal", text))
+        copyText(text)
     }
 
     override fun onPasteTextFromClipboard(session: TerminalSession?) {
@@ -535,30 +685,30 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     override fun getTerminalCursorStyle(): Int = TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK
 
     override fun logError(tag: String, message: String) {
-        Log.e(TAG, "$tag: $message")
+        Logs.e(this, tag, message)
     }
 
     override fun logWarn(tag: String, message: String) {
-        Log.w(TAG, "$tag: $message")
+        Logs.w(this, tag, message)
     }
 
     override fun logInfo(tag: String, message: String) {
-        Log.i(TAG, "$tag: $message")
+        Logs.i(this, tag, message)
     }
 
     override fun logDebug(tag: String, message: String) {
-        Log.d(TAG, "$tag: $message")
+        Logs.d(this, tag, message)
     }
 
     override fun logVerbose(tag: String, message: String) {
-        Log.v(TAG, "$tag: $message")
+        Logs.d(this, tag, message)
     }
 
     override fun logStackTraceWithMessage(tag: String, message: String, e: Exception) {
-        Log.e(TAG, "$tag: $message", e)
+        Logs.e(this, tag, "$message: ${e.message}", e)
     }
 
     override fun logStackTrace(tag: String, e: Exception) {
-        Log.e(TAG, tag, e)
+        Logs.e(this, tag, "exception", e)
     }
 }
