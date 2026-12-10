@@ -15,12 +15,6 @@ TERMUX_REPO="https://packages.termux.dev/apt/termux-main"
 ALPINE_REPO="https://dl-cdn.alpinelinux.org/alpine"
 QEMU_URL="https://github.com/U4PLUS/qemu-android/releases/download/v11.1.4/qemu-11.1.4-aarch64-android.tar.gz"
 
-PROOT_VER=5.1.107.104
-PROOT_SHA=deecd14c8f2e05f2235d9edddc211ba288033091e10dbc06c0619a5af6f064db
-TALLOC_VER=2.5.0
-TALLOC_SHA=556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7
-SHMEM_VER=0.7
-SHMEM_SHA=0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6
 ALPINE_VER=3.25.0
 ALPINE_SHA=d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672
 
@@ -46,16 +40,59 @@ extract_deb() { # deb destdir
     fi
 }
 
+# Termux drops old builds from its pool as soon as a package is rebuilt, so a
+# hardcoded .deb URL starts returning 404 within weeks (proot 5.1.107.104 is
+# already gone). Read the current filename and checksum from the repo index.
+termux_index() { # [refresh]
+    local idx="$CACHE/Packages.gz"
+    if [ "${1:-}" = refresh ] || [ ! -s "$idx" ]; then
+        echo "==> fetch Termux package index"
+        curl -fsSL --retry 4 --retry-delay 2 \
+            "$TERMUX_REPO/dists/stable/main/binary-aarch64/Packages.gz" -o "$idx.part"
+        mv "$idx.part" "$idx"
+    fi
+    # Decompress once: `gzip -dc | awk` would trip pipefail whenever awk exits
+    # early (SIGPIPE -> exit 141).
+    gzip -dc "$idx" > "$CACHE/Packages.txt"
+}
+
+fetch_termux_pkg() { # package dest [retried]
+    local pkg="$1" dest="$2" line fname sha ver
+    termux_index
+    line=$(awk -v p="$pkg" '
+        /^Package: / { cur = $2 }
+        cur == p && /^Version: / { ver = $2 }
+        cur == p && /^Filename: / { fn = $2 }
+        cur == p && /^SHA256: / { sha = $2 }
+        cur == p && /^$/ && fn != "" { print fn, sha, ver; exit }' "$CACHE/Packages.txt")
+    if [ -z "$line" ]; then
+        echo "ERROR: $pkg not found in the Termux index" >&2
+        exit 1
+    fi
+    fname=$(echo "$line" | cut -d' ' -f1)
+    sha=$(echo "$line" | cut -d' ' -f2)
+    ver=$(echo "$line" | cut -d' ' -f3)
+    if [ ! -f "$dest" ]; then
+        echo "==> download $pkg $ver"
+        if ! curl -fsSL --retry 4 --retry-delay 2 -o "$dest.part" "$TERMUX_REPO/$fname"; then
+            # The cached index may name a build that has just been replaced.
+            [ "${3:-}" = retried ] && exit 1
+            rm -f "$dest.part" "$CACHE/Packages.gz"
+            fetch_termux_pkg "$pkg" "$dest" retried
+            return
+        fi
+        mv "$dest.part" "$dest"
+    fi
+    echo "$sha  $dest" | sha256sum -c - >/dev/null
+}
+
 fetch_proot() {
     local assets="$ROOT/app/src/proot/assets"
     mkdir -p "$assets"
 
-    fetch "$TERMUX_REPO/pool/main/p/proot/proot_${PROOT_VER}_aarch64.deb" \
-        "$CACHE/proot.deb" "$PROOT_SHA"
-    fetch "$TERMUX_REPO/pool/main/libt/libtalloc/libtalloc_${TALLOC_VER}_aarch64.deb" \
-        "$CACHE/libtalloc.deb" "$TALLOC_SHA"
-    fetch "$TERMUX_REPO/pool/main/liba/libandroid-shmem/libandroid-shmem_${SHMEM_VER}_aarch64.deb" \
-        "$CACHE/libandroid-shmem.deb" "$SHMEM_SHA"
+    fetch_termux_pkg proot "$CACHE/proot.deb"
+    fetch_termux_pkg libtalloc "$CACHE/libtalloc.deb"
+    fetch_termux_pkg libandroid-shmem "$CACHE/libandroid-shmem.deb"
 
     rm -rf "$CACHE/root"
     for deb in proot libtalloc libandroid-shmem; do
