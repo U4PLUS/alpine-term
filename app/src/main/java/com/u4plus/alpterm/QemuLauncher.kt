@@ -11,6 +11,13 @@ object QemuLauncher {
 
     const val DISK_GB = 8
 
+    /**
+     * Verified on-device command line: the ISO's own initramfs mounts the CD as boot
+     * media (`alpine_dev=cdrom`) and `console=ttyS0` is what makes the terminal usable.
+     */
+    private const val INSTALL_CMDLINE =
+        "console=ttyS0,115200 modules=loop,squashfs,sr_mod,sd-mod,usb-storage alpine_dev=cdrom"
+
     fun diskFile(context: Context): File = File(context.filesDir, "vm/disk.qcow2")
 
     fun installedMarker(context: Context): File = File(context.filesDir, "vm/installed")
@@ -55,7 +62,15 @@ object QemuLauncher {
             "-drive", "file=$files/vm/disk.qcow2,if=virtio,format=qcow2"
         )
         if (install) {
-            args += listOf("-cdrom", "$files/iso/alpine-virt.iso", "-boot", "d")
+            // Boot the ISO's own kernel/initramfs instead of letting syslinux do it:
+            // the ISO's cmdline has no `console=ttyS0`, so a plain `-boot d` leaves our
+            // serial terminal at the "boot:" prompt with no kernel output at all.
+            args += listOf(
+                "-cdrom", "$files/iso/alpine-virt.iso",
+                "-kernel", "$files/iso/vmlinuz",
+                "-initrd", "$files/iso/initramfs",
+                "-append", INSTALL_CMDLINE
+            )
         } else {
             args += listOf("-boot", "c")
         }

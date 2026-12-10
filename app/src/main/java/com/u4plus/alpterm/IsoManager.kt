@@ -43,6 +43,31 @@ object IsoManager {
         File(context.filesDir, "iso/alpine-virt.iso.part").delete()
     }
 
+    fun kernelFile(context: Context): File = File(context.filesDir, "iso/vmlinuz")
+
+    fun initrdFile(context: Context): File = File(context.filesDir, "iso/initramfs")
+
+    fun hasBootFiles(context: Context): Boolean =
+        kernelFile(context).let { it.isFile && it.length() > 1_000_000 } &&
+            initrdFile(context).let { it.isFile && it.length() > 1_000_000 }
+
+    /**
+     * Pulls /boot/vmlinuz-virt and /boot/initramfs-virt out of the ISO. The ISO's own
+     * initramfs is the one that can mount the CD as boot media, and -kernel lets us
+     * pass `console=ttyS0` — without it syslinux boots the guest with no serial log.
+     */
+    fun ensureBootFiles(context: Context) {
+        if (hasBootFiles(context)) return
+        val iso = isoFile(context)
+        if (!iso.isFile) throw IOException("安装镜像不存在")
+        Iso9660.extractBootFile(iso, "VMLINUZ", kernelFile(context))
+        Iso9660.extractBootFile(iso, "INITRAMFS", initrdFile(context))
+        Log.i(
+            TAG,
+            "extracted kernel=${kernelFile(context).length()} initrd=${initrdFile(context).length()}"
+        )
+    }
+
     /** Reads latest-releases.yaml from the first mirror that answers. */
     fun resolve(): Release {
         var last: Throwable? = null
@@ -113,6 +138,7 @@ object IsoManager {
             part.copyTo(target, overwrite = true)
             part.delete()
         }
+        ensureBootFiles(context)
         return target
     }
 

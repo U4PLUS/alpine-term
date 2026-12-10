@@ -47,7 +47,10 @@
 - QEMU（静态、aarch64）与固件直接打包在 APK 内，首次启动解压到 `filesDir/qemu/`。
 - 虚拟机磁盘是 `filesDir/vm/disk.qcow2`（稀疏 qcow2，默认 8 GB），只占用实际写入量。
 - 首次进入虚拟机标签会**在线下载最新版 Alpine virt ISO**（解析镜像站的
-  `latest-stable`，并校验 SHA256），随后从 ISO 启动进入 live 环境。
+  `latest-stable`，并校验 SHA256）。ISO 的 syslinux 配置没有 `console=ttyS0`，
+  直接 `-boot d` 会让串口停在 `boot:` 看不到任何输出，所以 App 从 ISO 里取出
+  `/boot/vmlinuz-virt` 与 `/boot/initramfs-virt`，用 `-kernel/-initrd -append
+  "console=ttyS0 … alpine_dev=cdrom"` 启动，ISO 继续以光盘形式提供软件包。
 - 在 live 环境里执行 `setup-alpine`，磁盘选 `/dev/vda`、模式选 `sys`。
 - 安装完成后退出 QEMU（串口下 `Ctrl-A` 然后 `x`），在 App 里点 **“安装完成，删除镜像”**：
   ISO 会被删除，之后从虚拟磁盘启动。**安装镜像不会留在手机上。**

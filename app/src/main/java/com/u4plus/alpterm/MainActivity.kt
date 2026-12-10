@@ -231,6 +231,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         Thread {
             try {
                 QemuLauncher.ensureDisk(this)
+                if (!QemuLauncher.isInstalled(this)) IsoManager.ensureBootFiles(this)
                 val args = QemuLauncher.args(this, install = !QemuLauncher.isInstalled(this))
                 Logs.i(this, "qemu", "launch: " + args.joinToString(" "))
                 runOnUiThread {
