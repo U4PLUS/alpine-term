@@ -97,10 +97,18 @@ for attempt in 1 2 3 4 5; do
     [ -f "$QEMU_TGZ" ] && break
 done
 [ -f "$QEMU_TGZ" ] || { echo "ERROR: qemu download failed" >&2; exit 1; }
-tar -tzf "$QEMU_TGZ" | grep -qx "./bin/qemu-system-x86_64" \
-    || { echo "ERROR: qemu archive lacks qemu-system-x86_64" >&2; exit 1; }
-tar -tzf "$QEMU_TGZ" | grep -qx "./share/qemu/bios-256k.bin" \
+# Extract instead of `tar -t | grep -q`: under `set -o pipefail`, grep quitting on
+# the first match sends SIGPIPE to tar and the pipeline fails even when the entry
+# exists (this is what broke the first 0.1.5 build).
+QEMU_CHECK="$CACHE/qemu-check"
+rm -rf "$QEMU_CHECK"
+mkdir -p "$QEMU_CHECK"
+tar -xzf "$QEMU_TGZ" -C "$QEMU_CHECK"
+[ -f "$QEMU_CHECK/bin/qemu-system-x86_64" ] \
+    || { echo "ERROR: qemu archive lacks bin/qemu-system-x86_64" >&2; exit 1; }
+[ -f "$QEMU_CHECK/share/qemu/bios-256k.bin" ] \
     || { echo "ERROR: qemu archive lacks SeaBIOS (share/qemu/bios-256k.bin)" >&2; exit 1; }
+rm -rf "$QEMU_CHECK"
 cp "$QEMU_TGZ" "$ASSETS/qemu.bin"
 
 ls -lh "$ASSETS"
