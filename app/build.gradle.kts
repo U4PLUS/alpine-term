@@ -12,8 +12,8 @@ android {
         applicationId = "com.u4plus.alpterm"
         minSdk = 26
         targetSdk = 28
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 6
+        versionName = "0.1.5"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -46,7 +46,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("gz", "tar")
+        noCompress += listOf("gz", "tar", "bin")
     }
 
     lint {

@@ -25,6 +25,7 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
+import java.io.File
 
 class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, ExtraKeysBar.Listener {
 
@@ -35,12 +36,18 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         private const val REQ_STORAGE = 1001
     }
 
+    private enum class Mode { PROOT, QEMU }
+
     private lateinit var root: FrameLayout
     private lateinit var column: LinearLayout
-    private lateinit var status: TextView
+    private lateinit var tabProot: TextView
+    private lateinit var tabQemu: TextView
+    private lateinit var content: FrameLayout
     private lateinit var extraKeys: ExtraKeysBar
+    private var statusText: TextView? = null
     private var terminalView: TerminalView? = null
     private var session: TerminalSession? = null
+    private var mode = Mode.PROOT
     private var fontSizePx = 0
     private var ctrlDown = false
     private var altDown = false
@@ -58,19 +65,34 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
         }
-        status = TextView(this).apply {
-            setTextColor(Color.parseColor("#7EE787"))
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setPadding(48, 48, 48, 48)
+        val barHeight = (44 * resources.displayMetrics.density).toInt()
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#111111"))
         }
+        tabProot = makeTab("PRoot 容器") { switchMode(Mode.PROOT) }
+        tabQemu = makeTab("QEMU 虚拟机") { switchMode(Mode.QEMU) }
+        topBar.addView(tabProot, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        topBar.addView(tabQemu, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+
+        content = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         extraKeys = ExtraKeysBar(this).apply {
             listener = this@MainActivity
             visibility = LinearLayout.GONE
         }
 
-        root.addView(status, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        column.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, barHeight))
+        column.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        column.addView(
+            extraKeys,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        root.addView(
+            column,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
         setContentView(root)
+        updateTabs()
 
         ensureStoragePermission()
 
@@ -83,36 +105,160 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         }
 
         if (Installer.isInstalled(this)) {
-            startSession()
+            prepareEnvironment()
         } else {
-            installThenStart()
+            installEverything()
         }
     }
 
-    private fun installThenStart() {
-        status.text = "正在安装 Alpine…\n首次启动需要几秒钟"
+    private fun makeTab(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        gravity = Gravity.CENTER
+        textSize = 13f
+        setOnClickListener { onClick() }
+    }
+
+    private fun updateTabs() {
+        val active = Color.parseColor("#7EE787")
+        val idle = Color.parseColor("#808080")
+        tabProot.setTextColor(if (mode == Mode.PROOT) active else idle)
+        tabQemu.setTextColor(if (mode == Mode.QEMU) active else idle)
+    }
+
+    // ------------------------------------------------------------------ setup
+
+    private fun installEverything() {
+        val tv = showStatus("正在安装 Alpine…\n首次启动需要几秒钟")
         Thread {
             try {
-                Installer.install(this) { message ->
-                    runOnUiThread { status.text = "正在安装 Alpine…\n$message" }
-                }
+                Installer.install(this) { message -> runOnUiThread { tv.text = message } }
                 runOnUiThread {
-                    if (!isFinishing) startSession()
+                    if (!isFinishing) {
+                        showStatus("准备就绪…")
+                        prepareEnvironment()
+                    }
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "install failed", t)
                 runOnUiThread {
-                    status.text = "安装失败：${t.message}\n\n清除应用数据后可重试。"
+                    showStatus("安装失败：${t.message}\n\n清除应用数据后可重试。")
                 }
             }
         }.start()
     }
 
-    private fun startSession() {
-        Installer.ensureConfigured(this)
-        val args = ProotLauncher.args(this)
-        val env = ProotLauncher.env(this)
+    /** QEMU was added after 0.1.4, so existing installs get it extracted here. */
+    private fun prepareEnvironment() {
+        if (Installer.isQemuReady(this)) {
+            prepareMode()
+            return
+        }
+        val tv = showStatus("正在解压 QEMU 运行环境…")
+        Thread {
+            try {
+                Installer.installQemu(this) { message -> runOnUiThread { tv.text = message } }
+                runOnUiThread { if (!isFinishing) prepareMode() }
+            } catch (t: Throwable) {
+                Log.e(TAG, "qemu extract failed", t)
+                runOnUiThread { showStatus("QEMU 解压失败：${t.message}") }
+            }
+        }.start()
+    }
 
+    private fun prepareMode() {
+        if (mode == Mode.PROOT) startProot() else startQemu()
+    }
+
+    private fun switchMode(next: Mode) {
+        if (mode == next) return
+        stopSession()
+        mode = next
+        updateTabs()
+        prepareMode()
+    }
+
+    // ------------------------------------------------------------------ proot mode
+
+    private fun startProot() {
+        Installer.ensureConfigured(this)
+        launch(ProotLauncher.args(this), ProotLauncher.env(this))
+    }
+
+    // ------------------------------------------------------------------ qemu mode
+
+    private fun startQemu() {
+        if (!Installer.isQemuReady(this)) {
+            prepareEnvironment()
+            return
+        }
+        if (!QemuLauncher.isInstalled(this) && !IsoManager.hasIso(this)) {
+            promptIsoDownload()
+            return
+        }
+        showStatus("正在准备虚拟磁盘…")
+        Thread {
+            try {
+                QemuLauncher.ensureDisk(this)
+                val args = QemuLauncher.args(this, install = !QemuLauncher.isInstalled(this))
+                runOnUiThread {
+                    if (mode == Mode.QEMU && !isFinishing) {
+                        launch(args, QemuLauncher.env(this))
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "qemu start failed", t)
+                runOnUiThread { showStatus("虚拟机启动失败：${t.message}", listOf("重试" to { startQemu() })) }
+            }
+        }.start()
+    }
+
+    private fun promptIsoDownload() {
+        showStatus(
+            "Alpine 虚拟机\n\n尚未创建虚拟机。\n将在线下载最新版 Alpine virt ISO（约 70 MB），\n启动后通过 setup-alpine 安装到虚拟磁盘。\n\n安装完成后应用会自动删除 ISO。",
+            listOf("下载最新版并开始安装" to { downloadIso() })
+        )
+    }
+
+    private fun downloadIso() {
+        val tv = showStatus("正在获取最新版信息…")
+        Thread {
+            try {
+                val release = IsoManager.resolve()
+                runOnUiThread {
+                    tv.text = "Alpine ${release.version}\n准备下载 ${release.size / 1024 / 1024} MB…"
+                }
+                IsoManager.download(this, release) { percent ->
+                    runOnUiThread {
+                        tv.text = "正在下载 Alpine ${release.version}…\n$percent%"
+                    }
+                }
+                runOnUiThread { if (mode == Mode.QEMU && !isFinishing) startQemu() }
+            } catch (t: Throwable) {
+                Log.e(TAG, "iso download failed", t)
+                runOnUiThread {
+                    showStatus("下载失败：${t.message}", listOf("重试" to { downloadIso() }))
+                }
+            }
+        }.start()
+    }
+
+    /** Called once the guest has been installed to the virtual disk. */
+    private fun finishInstall() {
+        File(filesDir, "vm").mkdirs()
+        QemuLauncher.installedMarker(this).writeText("installed")
+        IsoManager.deleteIso(this)
+        Toast.makeText(this, "安装镜像已删除，改为从虚拟磁盘启动", Toast.LENGTH_SHORT).show()
+        startQemu()
+    }
+
+    // ------------------------------------------------------------------ terminal
+
+    private fun launch(args: Array<String>, env: Array<String>) {
+        val previous = session
+        session = null
+        previous?.finishIfRunning()
+
+        content.removeAllViews()
         val view = TerminalView(this, null).apply {
             // Termux sets android:focusableInTouchMode="true" on its TerminalView. Without
             // it requestFocus() fails, onCreateInputConnection() is never called and the IME
@@ -123,26 +269,14 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
             setTextSize(fontSizePx)
         }
         terminalView = view
-
-        column.removeAllViews()
-        column.addView(
+        content.addView(
             view,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
-        column.addView(
-            extraKeys,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
         extraKeys.visibility = LinearLayout.VISIBLE
         extraKeys.reset()
         ctrlDown = false
         altDown = false
-
-        root.removeAllViews()
-        root.addView(
-            column,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-        )
 
         val s = TerminalSession(args[0], filesDir.absolutePath, args, env, 2000, this)
         session = s
@@ -151,15 +285,51 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         view.postDelayed({ requestKeyboard() }, 350)
     }
 
-    private fun restartSession() {
-        session?.finishIfRunning()
+    private fun stopSession() {
+        val s = session
         session = null
+        s?.finishIfRunning()
         terminalView = null
-        root.removeAllViews()
-        root.addView(status, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-        status.setOnClickListener(null)
-        status.text = "正在重新启动…"
-        startSession()
+        content.removeAllViews()
+        extraKeys.visibility = LinearLayout.GONE
+        extraKeys.reset()
+    }
+
+    private fun showStatus(text: String, actions: List<Pair<String, () -> Unit>> = emptyList()): TextView {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(48, 32, 48, 32)
+        }
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextColor(Color.parseColor("#7EE787"))
+            textSize = 14f
+            gravity = Gravity.CENTER
+        }
+        box.addView(tv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        for ((label, action) in actions) {
+            val button = TextView(this).apply {
+                this.text = label
+                setTextColor(Color.parseColor("#80DEEA"))
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setPadding(24, 24, 24, 24)
+                setOnClickListener { action() }
+            }
+            box.addView(
+                button,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
+        }
+        content.removeAllViews()
+        content.addView(
+            box,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+        extraKeys.visibility = LinearLayout.GONE
+        statusText = tv
+        return tv
     }
 
     /**
@@ -310,14 +480,34 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
     override fun onTitleChanged(changedSession: TerminalSession) {}
 
     override fun onSessionFinished(finishedSession: TerminalSession) {
-        if (finishedSession === session) {
-            val code = finishedSession.exitStatus
-            Toast.makeText(this, "会话已结束（退出码 $code）", Toast.LENGTH_LONG).show()
-            runOnUiThread {
-                root.removeAllViews()
-                root.addView(status, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-                status.text = "会话已结束（退出码 $code）\n点按此处重新启动"
-                status.setOnClickListener { restartSession() }
+        if (finishedSession !== session) return
+        session = null
+        terminalView = null
+        val code = finishedSession.exitStatus
+        runOnUiThread {
+            when (mode) {
+                Mode.QEMU -> {
+                    if (!QemuLauncher.isInstalled(this) && IsoManager.hasIso(this)) {
+                        showStatus(
+                            "安装会话已结束（退出码 $code）。\n\n" +
+                                "如果你已在 setup-alpine 中完成安装并写入 /dev/vda，\n" +
+                                "点下面的按钮删除安装镜像并从虚拟磁盘启动。",
+                            listOf(
+                                "安装完成，删除镜像" to { finishInstall() },
+                                "继续安装（重新挂载镜像）" to { startQemu() }
+                            )
+                        )
+                    } else {
+                        showStatus(
+                            "虚拟机已停止（退出码 $code）",
+                            listOf("重新启动" to { startQemu() })
+                        )
+                    }
+                }
+                Mode.PROOT -> showStatus(
+                    "会话已结束（退出码 $code）",
+                    listOf("重新启动" to { startProot() })
+                )
             }
         }
     }

@@ -3,9 +3,10 @@
 # 下载并组装 APP 资源：
 #   app/src/main/assets/bootstrap.tar.gz  PRoot + loader + 依赖库
 #   app/src/main/assets/alpine.tar.gz     Alpine minirootfs
+#   app/src/main/assets/qemu.bin          静态 QEMU（tar.gz，保持压缩）
 #
 # 版本与校验和全部固定，CI 与本地结果一致。
-# 用法：bash build/fetch-assets.sh
+# 用法：bash scripts/fetch-assets.sh
 # 缓存目录：$CACHE_DIR（默认 <repo>/.cache）
 # =============================================================================
 set -euo pipefail
@@ -15,6 +16,7 @@ ASSETS="$ROOT/app/src/main/assets"
 CACHE="${CACHE_DIR:-$ROOT/.cache}"
 TERMUX_REPO="https://packages.termux.dev/apt/termux-main"
 ALPINE_REPO="https://dl-cdn.alpinelinux.org/alpine"
+QEMU_URL="https://github.com/U4PLUS/qemu-android/releases/download/v9.2.3/qemu-9.2.3-aarch64-android.tar.gz"
 
 # --- 固定版本 ---------------------------------------------------------------
 PROOT_VER="5.1.107.104"
@@ -77,5 +79,28 @@ tar -czf "$ASSETS/bootstrap.tar.gz" -C "$BOOT" .
 echo "==> download alpine rootfs"
 fetch "$ALPINE_REPO/v3.25/releases/aarch64/alpine-minirootfs-${ALPINE_VER}-aarch64.tar.gz" \
       "$ASSETS/alpine.tar.gz" "$ALPINE_SHA"
+
+# --- QEMU（静态 aarch64 构建，来自 qemu-android 的 Release） -----------------
+# 结构校验代替固定 sha256：既确认是完整包，也保证固件没被漏掉（0.1 的 v9.2.3
+# 曾经因为 build/pc-bios 是空目录而缺少 bios-256k.bin）。
+QEMU_TGZ="$CACHE/qemu.tar.gz"
+for attempt in 1 2 3 4 5; do
+    if [ ! -f "$QEMU_TGZ" ]; then
+        echo "==> download qemu (attempt $attempt)"
+        if curl -fsSL --retry 4 --retry-delay 2 -o "$QEMU_TGZ.part" "$QEMU_URL"; then
+            mv "$QEMU_TGZ.part" "$QEMU_TGZ"
+        else
+            rm -f "$QEMU_TGZ.part"
+            sleep 3
+        fi
+    fi
+    [ -f "$QEMU_TGZ" ] && break
+done
+[ -f "$QEMU_TGZ" ] || { echo "ERROR: qemu download failed" >&2; exit 1; }
+tar -tzf "$QEMU_TGZ" | grep -qx "./bin/qemu-system-x86_64" \
+    || { echo "ERROR: qemu archive lacks qemu-system-x86_64" >&2; exit 1; }
+tar -tzf "$QEMU_TGZ" | grep -qx "./share/qemu/bios-256k.bin" \
+    || { echo "ERROR: qemu archive lacks SeaBIOS (share/qemu/bios-256k.bin)" >&2; exit 1; }
+cp "$QEMU_TGZ" "$ASSETS/qemu.bin"
 
 ls -lh "$ASSETS"

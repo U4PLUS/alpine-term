@@ -8,7 +8,8 @@
 
 ## 状态
 
-`v0.1` 早期版：可用的终端 + Alpine 容器。仅提供 `arm64-v8a`（绝大多数近几年的手机）。
+`v0.1` 早期版：可用的终端 + Alpine 容器，另带一个无图形的 QEMU x86_64 虚拟机分支。
+仅提供 `arm64-v8a`（绝大多数近几年的手机）。
 
 ## 安装
 
@@ -37,6 +38,21 @@
 - `apk` 源默认指向清华 TUNA 镜像（`https://mirrors.tuna.tsinghua.edu.cn/alpine/`），
   可按需改 `/etc/apk/repositories`。
 
+## QEMU 虚拟机（x86_64）
+
+顶部标签可在 **PRoot 容器** 与 **QEMU 虚拟机** 之间切换。
+
+- QEMU（静态、aarch64）与固件直接打包在 APK 内，首次启动解压到 `filesDir/qemu/`。
+- 虚拟机磁盘是 `filesDir/vm/disk.qcow2`（稀疏 qcow2，默认 8 GB），只占用实际写入量。
+- 首次进入虚拟机标签会**在线下载最新版 Alpine virt ISO**（解析镜像站的
+  `latest-stable`，并校验 SHA256），随后从 ISO 启动进入 live 环境。
+- 在 live 环境里执行 `setup-alpine`，磁盘选 `/dev/vda`、模式选 `sys`。
+- 安装完成后退出 QEMU（串口下 `Ctrl-A` 然后 `x`），在 App 里点 **“安装完成，删除镜像”**：
+  ISO 会被删除，之后从虚拟磁盘启动。**安装镜像不会留在手机上。**
+- QEMU 的串口直接接在当前终端里：键盘、扩展键、复制粘贴都可用。
+- 唯一的加速是 TCG（无 KVM），CPU 性能约为原生的 1/5 到 1/20，开机需要几十秒。
+- 网络是 QEMU user-mode（guest 内 `10.0.2.15`，自带 DHCP/DNS），端口转发暂未开放。
+
 ## 为什么 targetSdk 是 28
 
 PRoot 通过 `ptrace` 拦截系统调用并重写路径，但 guest 的二进制最终仍由内核按**真实路径**
@@ -52,7 +68,7 @@ Andronix 同理）能工作的前提。
 需要 JDK 17、Android SDK（compileSdk 34）、NDK `26.3.11579264`。
 
 ```bash
-bash scripts/fetch-assets.sh     # 下载固定版本/校验和的 proot、依赖库与 Alpine minirootfs
+bash scripts/fetch-assets.sh     # 下载固定版本/校验和的 proot、依赖库、Alpine minirootfs 与 QEMU
 ./gradlew :app:assembleRelease
 ```
 
@@ -67,11 +83,15 @@ CI（`.github/workflows/build.yml`）在 push 到 `main`、推送 `v*` 标签或
 ```
 APK
 ├── assets/bootstrap.tar.gz   Termux 版 proot + loader + libtalloc + libandroid-shmem
-└── assets/alpine.tar.gz      Alpine 3.25 minirootfs (aarch64)
+├── assets/alpine.tar.gz      Alpine 3.25 minirootfs (aarch64)
+└── assets/qemu.bin           静态 QEMU 9.2.3 (x86_64 target) + SeaBIOS 固件，gzip tar
         │  首次启动解压到 filesDir/
         ▼
 filesDir/usr/     宿主层：proot 及其动态库
 filesDir/rootfs/  发行版层：Alpine
+filesDir/qemu/    静态 qemu-system-x86_64 / qemu-img / share/qemu 固件
+filesDir/vm/      disk.qcow2 虚拟磁盘
+filesDir/iso/     安装用 ISO（安装完成后删除）
 filesDir/etc/resolv.conf  →  bind 进 guest 的 /etc/resolv.conf
 ```
 
@@ -91,8 +111,8 @@ proot --link2symlink -0 --kill-on-exit -r rootfs \
 
 ## 已知限制
 
-- 仅终端；没有 X11 / VNC / 图形界面。
-- 没有 Ctrl/Esc/Tab 等扩展键条（计划中），目前外接键盘或 `vi` 内可用。
+- 终端界面；PRoot 模式没有 X11 / VNC / 图形界面，QEMU 模式同理（只有串口）。
+- QEMU 只能跑 TCG，性能有限；虚拟机磁盘固定 8 GB 稀疏文件，暂不支持改大小。
 - 无 root 下 `ping` 不可用（缺 `CAP_NET_RAW`），这是 Android 限制。
 - Android 12+ 的 Phantom Process Killer 可能杀掉容器内的多个子进程；如在编译等场景遇到，
   可执行：
@@ -114,5 +134,6 @@ Release APK 由仓库内 `keystore/alpterm.jks` 签名（自签名，密码在
 - 本项目：GNU GPL v3（见 `LICENSE`）。
 - 终端模拟器/视图：Termux，Apache-2.0。
 - PRoot：GPL-2.0-or-later。
+- QEMU：GPL-2.0（静态二进制，源码与构建脚本见 `U4PLUS/qemu-android`）。
 - Alpine rootfs 及各软件包：各自的许可证。
 - 详见 `NOTICE`。

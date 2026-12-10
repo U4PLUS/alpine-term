@@ -15,11 +15,15 @@ import java.util.zip.GZIPInputStream
 object Installer {
 
     private const val MARKER = ".installed-v1"
+    private const val QEMU_ASSET = "qemu.bin"
     /** TUNA mirror, much faster than the default CDN from mainland China. */
     private const val TUNA_BASE = "https://mirrors.tuna.tsinghua.edu.cn/alpine"
 
     fun isInstalled(context: Context): Boolean =
         File(context.filesDir, MARKER).exists() && File(context.filesDir, "usr/bin/proot").exists()
+
+    fun isQemuReady(context: Context): Boolean =
+        File(context.filesDir, "qemu/bin/qemu-system-x86_64").exists()
 
     fun install(context: Context, progress: (String) -> Unit) {
         val files = context.filesDir
@@ -33,13 +37,13 @@ object Installer {
         if (!File(usr, "bin/proot").exists()) {
             progress("解压 PRoot 运行环境…")
             usr.mkdirs()
-            unpack(context, "bootstrap", usr)
+            unpack(context, listOf("bootstrap.tar.gz", "bootstrap.tar"), usr)
         }
 
         if (!File(rootfs, "etc/alpine-release").exists()) {
             progress("解压 Alpine rootfs…")
             rootfs.mkdirs()
-            unpack(context, "alpine", rootfs)
+            unpack(context, listOf("alpine.tar.gz", "alpine.tar"), rootfs)
         }
 
         progress("配置 DNS…")
@@ -47,7 +51,18 @@ object Installer {
 
         ensureConfigured(context)
 
+        installQemu(context, progress)
+
         File(files, MARKER).writeText("ok")
+    }
+
+    /** Unpacks the bundled static QEMU (binary + firmware) on first use. */
+    fun installQemu(context: Context, progress: (String) -> Unit) {
+        if (isQemuReady(context)) return
+        progress("解压 QEMU 运行环境…")
+        val dest = File(context.filesDir, "qemu")
+        dest.mkdirs()
+        unpack(context, listOf(QEMU_ASSET, "qemu.tar.gz", "qemu.tar"), dest)
     }
 
     /**
@@ -85,8 +100,8 @@ object Installer {
         File(files, "tmp").deleteRecursively()
     }
 
-    private fun unpack(context: Context, base: String, dest: File) {
-        openTar(context, base).use { input ->
+    private fun unpack(context: Context, names: List<String>, dest: File) {
+        openAny(context, names).use { input ->
             TarGzExtractor.extract(input, dest)
         }
     }
@@ -94,13 +109,14 @@ object Installer {
     /**
      * Packs an asset into the APK as either .tar.gz or .tar: aapt2 decompresses .gz
      * assets and drops the suffix, so the name in the APK is not predictable. The gzip
-     * magic bytes tell us whether to inflate.
+     * magic bytes tell us whether to inflate. QEMU is stored as qemu.bin so aapt2 keeps
+     * it compressed (77 MB of binaries become ~7 MB in the APK).
      */
-    private fun openTar(context: Context, base: String): InputStream {
+    private fun openAny(context: Context, names: List<String>): InputStream {
         val assets = context.assets
         val available = assets.list("")?.toSet() ?: emptySet()
-        val name = listOf("$base.tar.gz", "$base.tar").firstOrNull { it in available }
-            ?: throw IllegalStateException("missing asset: $base.tar(.gz)")
+        val name = names.firstOrNull { it in available }
+            ?: throw IllegalStateException("missing asset: ${names.joinToString()}")
         val buffered = BufferedInputStream(assets.open(name, AssetManager.ACCESS_STREAMING), 64 * 1024)
         buffered.mark(2)
         val b0 = buffered.read()

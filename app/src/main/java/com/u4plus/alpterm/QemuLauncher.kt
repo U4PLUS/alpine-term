@@ -1,0 +1,69 @@
+package com.u4plus.alpterm
+
+import android.content.Context
+import java.io.File
+
+/**
+ * Runs the bundled static qemu-system-x86_64 (TCG) with its console on the pty that
+ * TerminalSession gives us. No display, no VNC: the terminal *is* the serial console.
+ */
+object QemuLauncher {
+
+    const val DISK_GB = 8
+
+    fun diskFile(context: Context): File = File(context.filesDir, "vm/disk.qcow2")
+
+    fun installedMarker(context: Context): File = File(context.filesDir, "vm/installed")
+
+    fun isInstalled(context: Context): Boolean = installedMarker(context).isFile
+
+    /** Creates the sparse qcow2 disk on first use. */
+    fun ensureDisk(context: Context) {
+        val disk = diskFile(context)
+        if (disk.isFile && disk.length() > 0) return
+        disk.parentFile?.mkdirs()
+        val img = File(context.filesDir, "qemu/bin/qemu-img")
+        if (!img.isFile) throw IllegalStateException("qemu-img 缺失，QEMU 未正确解压")
+        val proc = ProcessBuilder(
+            img.absolutePath, "create", "-f", "qcow2", disk.absolutePath, "${DISK_GB}G"
+        ).redirectErrorStream(true).start()
+        val output = proc.inputStream.bufferedReader().use { it.readText() }
+        val code = proc.waitFor()
+        if (code != 0 || !disk.isFile) {
+            throw IllegalStateException("创建虚拟磁盘失败：$output")
+        }
+    }
+
+    fun args(context: Context, install: Boolean): Array<String> {
+        val files = context.filesDir.absolutePath
+        val args = mutableListOf(
+            "$files/qemu/bin/qemu-system-x86_64",
+            "-L", "$files/qemu/share/qemu",
+            "-M", "pc",
+            "-m", "1024",
+            "-smp", "2",
+            "-accel", "tcg,thread=multi",
+            "-display", "none",
+            "-serial", "mon:stdio",
+            "-netdev", "user,id=n0",
+            "-device", "virtio-net-pci,netdev=n0",
+            "-drive", "file=$files/vm/disk.qcow2,if=virtio,format=qcow2"
+        )
+        if (install) {
+            args += listOf("-cdrom", "$files/iso/alpine-virt.iso", "-boot", "d")
+        } else {
+            args += listOf("-boot", "c")
+        }
+        return args.toTypedArray()
+    }
+
+    fun env(context: Context): Array<String> {
+        val files = context.filesDir.absolutePath
+        File(files, "tmp").mkdirs()
+        return arrayOf(
+            "PATH=/system/bin:/system/xbin",
+            "HOME=$files",
+            "TMPDIR=$files/tmp"
+        )
+    }
+}

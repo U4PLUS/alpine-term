@@ -25,3 +25,13 @@ Alpine Term bundles or redistributes the following third-party components.
    The rootfs contains software under a variety of free software licenses;
    each package keeps its own license metadata under /usr/share/licenses and
    /lib/apk/db/installed.
+
+6. QEMU (qemu-system-x86_64, qemu-img and firmware blobs)
+   Source: https://github.com/U4PLUS/qemu-android (built from https://www.qemu.org/)
+   Copyright (C) QEMU contributors
+   License: GNU General Public License v2 (GPL-2.0). The corresponding source
+   and the build scripts are published at the repository above; the binaries
+   are redistributed unmodified inside assets/qemu.bin.
+
+   Alpine Linux installation media (the ISO) is downloaded at runtime from
+   Alpine mirrors and is not redistributed by this app.
