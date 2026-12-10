@@ -40,6 +40,11 @@ object QemuLauncher {
             "$files/qemu/bin/qemu-system-x86_64",
             "-L", "$files/qemu/share/qemu",
             "-M", "pc",
+            // The default qemu64 model lacks ssse3/sse4.2/popcnt/cx16, which the
+            // Alpine 3.25 kernel expects. With qemu64 the guest triple-faults right
+            // after syslinux hands over and the serial console stays silent while
+            // both vCPUs spin at 100%.
+            "-cpu", "max",
             "-m", "1024",
             "-smp", "2",
             "-accel", "tcg,thread=multi",

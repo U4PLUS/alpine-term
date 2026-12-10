@@ -16,14 +16,39 @@ object Installer {
 
     private const val MARKER = ".installed-v1"
     private const val QEMU_ASSET = "qemu.bin"
+    /** Must be bumped whenever the bundled qemu.bin changes: the extracted copy is
+     *  only reused when this matches, otherwise filesDir/qemu is wiped and redone. */
+    private const val QEMU_VERSION = "9.2.3-r2"
     /** TUNA mirror, much faster than the default CDN from mainland China. */
     private const val TUNA_BASE = "https://mirrors.tuna.tsinghua.edu.cn/alpine"
 
     fun isInstalled(context: Context): Boolean =
         File(context.filesDir, MARKER).exists() && File(context.filesDir, "usr/bin/proot").exists()
 
+    /**
+     * A previously extracted QEMU is only reused when its stamp matches the build
+     * bundled in this APK. Without the stamp check, upgrading from a release that
+     * shipped an older binary silently keeps running that old binary: 0.1.5's QEMU
+     * had no user-mode networking, so every -netdev user start exited with code 1
+     * even though 0.1.7 contained a fixed one.
+     */
+    private fun qemuStamp(context: Context): File = File(context.filesDir, "qemu/.version")
+
+    private fun qemuStampMatches(context: Context): Boolean {
+        val stamp = qemuStamp(context)
+        return stamp.isFile && runCatching { stamp.readText().trim() }.getOrNull() == QEMU_VERSION
+    }
+
     fun isQemuReady(context: Context): Boolean =
-        File(context.filesDir, "qemu/bin/qemu-system-x86_64").exists()
+        File(context.filesDir, "qemu/bin/qemu-system-x86_64").exists() &&
+            qemuStampMatches(context)
+
+    /** Version of the extracted QEMU, for logs; null when nothing usable is there. */
+    fun qemuInstalledVersion(context: Context): String? {
+        if (!File(context.filesDir, "qemu/bin/qemu-system-x86_64").exists()) return null
+        val stamp = qemuStamp(context)
+        return runCatching { stamp.readText().trim() }.getOrNull() ?: "(unstamped)"
+    }
 
     fun install(context: Context, progress: (String) -> Unit) {
         val files = context.filesDir
@@ -56,13 +81,19 @@ object Installer {
         File(files, MARKER).writeText("ok")
     }
 
-    /** Unpacks the bundled static QEMU (binary + firmware) on first use. */
+    /** Unpacks the bundled static QEMU (binary + firmware), replacing any older copy. */
     fun installQemu(context: Context, progress: (String) -> Unit) {
         if (isQemuReady(context)) return
-        progress("解压 QEMU 运行环境…")
         val dest = File(context.filesDir, "qemu")
+        if (dest.exists()) {
+            progress("更新 QEMU 运行环境…")
+            dest.deleteRecursively()
+        } else {
+            progress("解压 QEMU 运行环境…")
+        }
         dest.mkdirs()
         unpack(context, listOf(QEMU_ASSET, "qemu.tar.gz", "qemu.tar"), dest)
+        qemuStamp(context).writeText(QEMU_VERSION + "\n")
     }
 
     /**

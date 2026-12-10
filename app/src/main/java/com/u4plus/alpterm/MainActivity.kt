@@ -111,7 +111,11 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         } catch (_: Throwable) {
             "?"
         }
-        Logs.i(this, "app", "start $version, sdk ${Build.VERSION.SDK_INT}, installed=${Installer.isInstalled(this)}")
+        Logs.i(
+            this, "app",
+            "start $version, sdk ${Build.VERSION.SDK_INT}, installed=${Installer.isInstalled(this)}, " +
+                "qemu=${Installer.qemuInstalledVersion(this) ?: "missing"}"
+        )
 
         ensureStoragePermission()
 
