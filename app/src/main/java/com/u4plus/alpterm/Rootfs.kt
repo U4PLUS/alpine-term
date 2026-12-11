@@ -19,7 +19,7 @@ object Rootfs {
 
     private const val STAMP = "1"
     /** Size of the ext4 image baked into the APK; matches QemuSettings.DEFAULT_DISK_GB. */
-    private const val IMAGE_GB = 8
+    private const val IMAGE_GB = 2
 
     fun bootDir(context: Context): File = File(context.filesDir, "boot")
 
@@ -67,7 +67,7 @@ object Rootfs {
         }
         disk.parentFile?.mkdirs()
         val raw = File(context.filesDir, "vm/rootfs.raw")
-        progress("正在展开根文件系统（首次启动约一分钟）…")
+        progress("正在展开根文件系统（首次启动约半分钟）…")
         writeSparse(context, raw)
         progress("正在转换磁盘镜像…")
         val img = File(context.filesDir, "qemu/bin/qemu-img")

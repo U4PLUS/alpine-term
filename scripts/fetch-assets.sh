@@ -309,10 +309,61 @@ EOF
         rm -rf "$rootdir"
         mkdir -p "$rootdir"
         $sudo tar -xzf "$CACHE/alpine-aarch64.tar.gz" -C "$rootdir"
-        $sudo sh -c "printf '%s\n' 'ttyAMA0::respawn:/sbin/getty -L 115200 ttyAMA0 vt100' >> '$rootdir/etc/inittab'"
+        # The minirootfs is 16 packages of busybox and apk: no openrc, no
+        # /etc/init.d at all, so nothing would configure the network or the
+        # hostname and apk would fail with "DNS: transient error". Boot it with a
+        # /etc/inittab that runs one small script instead of /sbin/openrc.
+        $sudo sh -c "printf '%s\n' \
+            '::sysinit:/etc/init.d/boot.sh' \
+            'ttyAMA0::respawn:/sbin/getty -L 115200 ttyAMA0 vt100' \
+            > '$rootdir/etc/inittab'"
+        $sudo sh -c "printf '%s\n' \
+            '#!/bin/sh' \
+            'mount -t proc proc /proc 2>/dev/null' \
+            'mount -t sysfs sysfs /sys 2>/dev/null' \
+            'mkdir -p /dev/pts && mount -t devpts devpts /dev/pts 2>/dev/null' \
+            'hostname \"\$(cat /etc/hostname 2>/dev/null || echo localhost)\"' \
+            '# slirp user-mode networking is always 10.0.2.15/24 via 10.0.2.2.' \
+            'busybox ip link set lo up 2>/dev/null' \
+            'busybox ip link set eth0 up 2>/dev/null' \
+            'busybox ip addr add 10.0.2.15/24 dev eth0 2>/dev/null' \
+            'busybox ip route add default via 10.0.2.2 2>/dev/null' \
+            'printf \"nameserver 10.0.2.3\\n\" > /etc/resolv.conf' \
+            > '$rootdir/etc/init.d/boot.sh'"
+        $sudo chmod 755 "$rootdir/etc/init.d/boot.sh"
+        # The app grows the image to the configured size, so the guest needs
+        # resize2fs to claim the extra space. apk.static runs on the x86 runner and
+        # installs foreign-arch packages without executing their scripts.
+        local apkstatic="$CACHE/apk.static"
+        if [ ! -x "$apkstatic" ]; then
+            if [ ! -s "$CACHE/APKINDEX-v325-x86_64.txt" ]; then
+                curl -fsSL --retry 4 -o "$CACHE/APKINDEX-x86.tar.gz" \
+                    "$ALPINE_REPO/v3.25/main/x86_64/APKINDEX.tar.gz"
+                tar -xzf "$CACHE/APKINDEX-x86.tar.gz" -C "$CACHE" APKINDEX
+                mv "$CACHE/APKINDEX" "$CACHE/APKINDEX-v325-x86_64.txt"
+            fi
+            local apkv
+            apkv="$(awk '$0 == "P:apk-tools-static" { f = 1 } f && /^V:/ { sub(/^V:/, ""); print; exit }' \
+                "$CACHE/APKINDEX-v325-x86_64.txt")"
+            [ -n "$apkv" ] && curl -fsSL --retry 4 -o "$CACHE/apk-tools-static.apk" \
+                "$ALPINE_REPO/v3.25/main/x86_64/apk-tools-static-$apkv.apk" || true
+            if [ -s "$CACHE/apk-tools-static.apk" ]; then
+                rm -rf "$CACHE/apkstatic" && mkdir -p "$CACHE/apkstatic"
+                tar -xzf "$CACHE/apk-tools-static.apk" -C "$CACHE/apkstatic" sbin/apk.static 2>/dev/null && \
+                    cp "$CACHE/apkstatic/sbin/apk.static" "$apkstatic" && chmod 755 "$apkstatic"
+            fi
+        fi
+        if [ -x "$apkstatic" ]; then
+            $sudo "$apkstatic" --root "$rootdir" --arch aarch64 --no-scripts \
+                --allow-untrusted --repositories-file /dev/null \
+                --repository "$TUNA_BASE/v3.25/main" add e2fsprogs >/dev/null 2>&1 || \
+                echo "WARN: e2fsprogs not installed into the image (resize2fs will be missing)"
+        else
+            echo "WARN: apk.static unavailable, skipping e2fsprogs"
+        fi
         $sudo sh -c "printf '%s\n' 'root::0:0:99999:7:::' > '$rootdir/etc/shadow'"
         $sudo sh -c "printf '%s\n' 'nameserver 10.0.2.3' > '$rootdir/etc/resolv.conf'"
-        $sudo sh -c "printf '%s\n' 'alpine' > '$rootdir/etc/hostname'"
+        $sudo sh -c "printf '%s\n' 'localhost' > '$rootdir/etc/hostname'"
         $sudo sh -c "printf '%s\n' \
             '$TUNA_BASE/v3.25/main' \
             '$TUNA_BASE/v3.25/community' > '$rootdir/etc/apk/repositories'"
@@ -320,9 +371,10 @@ EOF
             'auto eth0' 'iface eth0 inet dhcp' > '$rootdir/etc/network/interfaces'"
         echo "==> build ext4 root image"
         rm -f "$raw"
-        # 8 GB is the default disk size in the settings page: building the image at
-        # that size means the guest already sees the whole disk on first boot.
-        $sudo mke2fs -q -F -t ext4 -b 4096 -L alpine -d "$rootdir" "$raw" 8G
+        # 2 GB keeps the first-run unpack short (the whole image is inflated on the
+        # phone); the app grows the qcow2 to the configured size afterwards and the
+        # guest runs resize2fs once to use the extra space.
+        $sudo mke2fs -q -F -t ext4 -b 4096 -L alpine -d "$rootdir" "$raw" 2G
         [ -s "$raw" ] || { echo "ERROR: mke2fs produced no image" >&2; exit 1; }
         gzip -9 -c "$raw" > "$gz"
         rm -f "$raw"

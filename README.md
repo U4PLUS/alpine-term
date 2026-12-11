@@ -56,12 +56,17 @@
 
 - 客户机与宿主同为 aarch64：Android 上没有 KVM，QEMU 只能走 TCG 软件翻译，
   同架构翻译几乎没有额外开销，启动和运行明显快于 x86_64 客户机。
-- **没有安装流程**：APK 内置 Alpine minirootfs 生成的 ext4 镜像（gzip 压缩），
+- **没有安装流程**：APK 内置 Alpine minirootfs 生成的 ext4 镜像（gzip 压缩，2 GB），
   首次启动解压 + 展开成 qcow2，之后直接开机到 `login:`（root 无密码）。
+- minirootfs 只有 16 个包，**不含 openrc**，所以 `/etc/inittab` 直接跑一个自写的
+  `/etc/init.d/boot.sh`：挂 proc/sys/devpts、设置主机名（`localhost`）、
+  按 slirp 固定地址配好 `eth0`（`10.0.2.15/24`，网关 `10.0.2.2`，DNS `10.0.2.3`），
+  并在磁盘被扩容后自动 `resize2fs /dev/vda`。
 - 不需要固件、不需要 ISO、不需要 syslinux：`-M virt` + `-kernel/-initrd` 直启，
   串口是 `ttyAMA0`。
-- 磁盘整块就是一个 ext4 文件系统（没有分区表）。设置里调大容量后，
-  进系统执行 `resize2fs /dev/vda` 即可（不需要 `growpart`）。
+- 磁盘整块就是一个 ext4 文件系统（没有分区表）。设置里调大容量后重启即可，
+  客户机会在开机脚本里自动 `resize2fs /dev/vda`（镜像里预装了 e2fsprogs）；
+  没有自动生效时手动执行一次同样命令（不需要 `growpart`）。
 - `/etc/apk/repositories` 已指向 TUNA，`eth0` 走 DHCP，`/etc/resolv.conf`
   指向 slirp 的 `10.0.2.3`（由打了 `SLIRP_DNS` 补丁的 libslirp 转发）。
 
