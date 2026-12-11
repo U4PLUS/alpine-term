@@ -317,6 +317,8 @@ EOF
             '::sysinit:/etc/init.d/boot.sh' \
             'ttyAMA0::respawn:/sbin/getty -L 115200 ttyAMA0 vt100' \
             > '$rootdir/etc/inittab'"
+        # The minirootfs has no /etc/init.d directory at all.
+        $sudo mkdir -p "$rootdir/etc/init.d"
         $sudo sh -c "printf '%s\n' \
             '#!/bin/sh' \
             'mount -t proc proc /proc 2>/dev/null' \
