@@ -9,3 +9,4 @@ app/src/main/assets/*.bin
 app/src/main/assets/bootstrap/
 app/src/proot/assets/
 app/src/qemu/assets/
+app/src/qemu64/assets/

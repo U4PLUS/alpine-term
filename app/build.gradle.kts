@@ -12,8 +12,8 @@ android {
         applicationId = "com.u4plus.alpterm"
         minSdk = 26
         targetSdk = 28
-        versionCode = 12
-        versionName = "0.3.0"
+        versionCode = 14
+        versionName = "0.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -32,6 +32,7 @@ android {
             resValue("string", "app_name", "Alpine Term")
             buildConfigField("boolean", "WITH_PROOT", "true")
             buildConfigField("boolean", "WITH_QEMU", "false")
+            buildConfigField("boolean", "ROOTFS_MODE", "false")
         }
         create("qemu") {
             dimension = "mode"
@@ -40,6 +41,19 @@ android {
             resValue("string", "app_name", "Alpine Term QEMU")
             buildConfigField("boolean", "WITH_PROOT", "false")
             buildConfigField("boolean", "WITH_QEMU", "true")
+            buildConfigField("boolean", "ROOTFS_MODE", "false")
+        }
+        // aarch64 guest on the same machine as the host: no firmware, no ISO and no
+        // installer session. The disk is an ext4 image baked from the Alpine
+        // minirootfs and booted with -M virt + -kernel/-initrd.
+        create("qemu64") {
+            dimension = "mode"
+            applicationId = "com.u4plus.alpterm.qemu64"
+            versionNameSuffix = "-qemu64"
+            resValue("string", "app_name", "Alpine Term QEMU")
+            buildConfigField("boolean", "WITH_PROOT", "false")
+            buildConfigField("boolean", "WITH_QEMU", "true")
+            buildConfigField("boolean", "ROOTFS_MODE", "true")
         }
     }
 

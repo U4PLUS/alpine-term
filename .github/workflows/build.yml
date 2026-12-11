@@ -34,12 +34,16 @@ jobs:
           path: .cache
           key: assets-${{ hashFiles('scripts/fetch-assets.sh') }}
 
+      - name: Tools for the ext4 root image
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs
+
       - name: Fetch assets
         run: bash scripts/fetch-assets.sh
 
       - name: Build APKs
         run: |
-          gradle :app:assembleProotRelease :app:assembleQemuRelease --no-daemon --stacktrace
+          gradle :app:assembleProotRelease :app:assembleQemuRelease \
+            :app:assembleQemu64Release --no-daemon --stacktrace
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
@@ -54,6 +58,7 @@ jobs:
           out=app/build/outputs/apk
           cp "$out/proot/release/app-proot-release.apk" "$out/alpine-term.apk"
           cp "$out/qemu/release/app-qemu-release.apk" "$out/alpine-term-qemu.apk"
+          cp "$out/qemu64/release/app-qemu64-release.apk" "$out/alpine-term-qemu64.apk"
           ls -l "$out"/alpine-term*.apk
 
       - name: Publish nightly pre-release
@@ -65,22 +70,28 @@ jobs:
           body: |
             Automated build of commit ${{ github.sha }}.
 
-            Two independent apps: the PRoot container and the QEMU virtual machine.
+            Three independent apps: the PRoot container, the x86_64 QEMU machine
+            and the aarch64 QEMU machine (bundled ext4 rootfs, boots in seconds).
 
             PRoot (direct):
             https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk
 
-            QEMU (direct):
+            QEMU x86_64 (direct):
             https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term-qemu.apk
+
+            QEMU aarch64 rootfs (direct):
+            https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term-qemu64.apk
 
             Accelerated:
             https://gh-proxy.org/https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term.apk
             https://gh-proxy.org/https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term-qemu.apk
+            https://gh-proxy.org/https://github.com/U4PLUS/alpine-term/releases/download/nightly/alpine-term-qemu64.apk
           prerelease: true
           make_latest: false
           files: |
             app/build/outputs/apk/alpine-term.apk
             app/build/outputs/apk/alpine-term-qemu.apk
+            app/build/outputs/apk/alpine-term-qemu64.apk
 
       - name: Publish tagged release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -90,4 +101,5 @@ jobs:
           files: |
             app/build/outputs/apk/alpine-term.apk
             app/build/outputs/apk/alpine-term-qemu.apk
+            app/build/outputs/apk/alpine-term-qemu64.apk
           generate_release_notes: true

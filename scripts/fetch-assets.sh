@@ -3,8 +3,11 @@
 #   app/src/proot/assets/bootstrap.tar.gz  PRoot + loader + libs (Termux packages)
 #   app/src/proot/assets/alpine.tar.gz     Alpine minirootfs
 #   app/src/qemu/assets/qemu.bin           static QEMU 11.1.4 (gzipped tar)
+#   app/src/qemu64/assets/{qemu.bin,vmlinuz.bin,initramfs.bin,rootfs.bin}
+#                                          aarch64 guest: emulator, kernel, initramfs
+#                                          and a ready-to-boot ext4 root image
 #
-# Usage: scripts/fetch-assets.sh [proot|qemu|all]      (default: all)
+# Usage: scripts/fetch-assets.sh [proot|qemu|qemu64|all]      (default: all)
 # The two flavors are independent APKs, so neither ships the other's assets.
 set -euo pipefail
 
@@ -13,7 +16,10 @@ MODE="${1:-all}"
 CACHE="${CACHE_DIR:-$ROOT/.cache}"
 TERMUX_REPO="https://packages.termux.dev/apt/termux-main"
 ALPINE_REPO="https://dl-cdn.alpinelinux.org/alpine"
-QEMU_URL="https://github.com/U4PLUS/qemu-android/releases/download/v11.1.4/qemu-11.1.4-aarch64-android.tar.gz"
+TUNA_BASE="https://mirrors.tuna.tsinghua.edu.cn/alpine"
+QEMU_URL="https://github.com/U4PLUS/qemu-android/releases/download/v11.1.4-r2/qemu-11.1.4-aarch64-android.tar.gz"
+# aarch64-softmmu build: -M virt only, no firmware blobs in the tarball.
+QEMU_A64_URL="https://github.com/U4PLUS/qemu-android/releases/download/v11.1.4-arm64/qemu-11.1.4-aarch64-guest.tar.gz"
 
 ALPINE_VER=3.25.0
 ALPINE_SHA=d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672
@@ -149,11 +155,188 @@ fetch_qemu() {
     cp "$tgz" "$assets/qemu.bin"
 }
 
+# The aarch64 flavor needs three things the ISO offered before: a kernel, an
+# initramfs that can mount the root filesystem, and the root filesystem itself.
+# Building the ext4 image here (and not on the phone) keeps the file ownership
+# right: mke2fs -d copies uid/gid from the tree, which an app process cannot set.
+fetch_qemu64() {
+    local assets="$ROOT/app/src/qemu64/assets"
+    mkdir -p "$assets"
+    for tool in mke2fs gzip tar cpio; do
+        command -v "$tool" >/dev/null 2>&1 || {
+            echo "ERROR: $tool not found (apt-get install e2fsprogs cpio)" >&2
+            exit 1
+        }
+    done
+
+    local tgz="$CACHE/qemu-a64.tar.gz"
+    if [ ! -f "$tgz" ]; then
+        local ok=0
+        for attempt in 1 2 3 4 5; do
+            echo "==> download qemu (aarch64, attempt $attempt)"
+            if curl -fsSL --connect-timeout 20 --max-time 900 -o "$tgz.part" "$QEMU_A64_URL"; then
+                mv "$tgz.part" "$tgz"
+                ok=1
+                break
+            fi
+            rm -f "$tgz.part"
+            sleep 3
+        done
+        [ "$ok" = 1 ] || { echo "ERROR: qemu aarch64 download failed" >&2; exit 1; }
+    fi
+    local check="$CACHE/qemu-a64-check"
+    rm -rf "$check"
+    mkdir -p "$check"
+    tar -xzf "$tgz" -C "$check"
+    [ -f "$check/bin/qemu-system-aarch64" ] || { echo "ERROR: qemu-system-aarch64 missing" >&2; exit 1; }
+    [ -f "$check/bin/qemu-img" ] || { echo "ERROR: qemu-img missing" >&2; exit 1; }
+    rm -rf "$check"
+    cp "$tgz" "$assets/qemu.bin"
+
+    # Kernel and initramfs come from the SAME linux-virt apk. The netboot
+    # initramfs ships modules for an older kernel and carries no ext4 at all, so
+    # it cannot mount our root image; a tiny initramfs of our own (static busybox
+    # plus the five modules ext4 needs) is 8 MB smaller and cannot drift.
+    local idx="$CACHE/APKINDEX-v325-aarch64.txt"
+    if [ ! -s "$idx" ]; then
+        echo "==> download aarch64 APKINDEX"
+        curl -fsSL --retry 4 -o "$CACHE/APKINDEX-a64.tar.gz" \
+            "$ALPINE_REPO/v3.25/main/aarch64/APKINDEX.tar.gz"
+        tar -xzf "$CACHE/APKINDEX-a64.tar.gz" -C "$CACHE" APKINDEX
+        mv "$CACHE/APKINDEX" "$idx"
+    fi
+    pkg_ver() {
+        awk -v p="$1" '$0 == "P:" p { f = 1 } f && /^V:/ { sub(/^V:/, ""); print; exit }' "$idx"
+    }
+    local lv_ver bb_ver
+    lv_ver="$(pkg_ver linux-virt)"
+    bb_ver="$(pkg_ver busybox-static)"
+    if [ -z "$lv_ver" ] || [ -z "$bb_ver" ]; then
+        echo "ERROR: cannot resolve linux-virt/busybox-static from APKINDEX" >&2
+        rm -f "$idx"
+        exit 1
+    fi
+    echo "==> linux-virt $lv_ver, busybox-static $bb_ver"
+
+    local lv="$CACHE/linux-virt-$lv_ver.apk" lvdir="$CACHE/linux-virt-extract"
+    if [ ! -s "$lv" ]; then
+        curl -fsSL --retry 4 --retry-delay 3 -o "$lv.part" \
+            "$ALPINE_REPO/v3.25/main/aarch64/linux-virt-$lv_ver.apk"
+        mv "$lv.part" "$lv"
+    fi
+    if [ ! -f "$lvdir/boot/vmlinuz-virt" ]; then
+        rm -rf "$lvdir"
+        mkdir -p "$lvdir"
+        # apk v2 is a concatenation of gzip streams (signature, control, data);
+        # --ignore-zeros lets GNU tar walk past the control archive.
+        gzip -dc "$lv" | tar -x --ignore-zeros -C "$lvdir" 2>/dev/null
+    fi
+    local kver
+    kver="$(ls "$lvdir/lib/modules")"
+    if [ -z "$kver" ] || [ ! -f "$lvdir/boot/vmlinuz-virt" ]; then
+        echo "ERROR: unexpected linux-virt apk layout" >&2
+        exit 1
+    fi
+    cp "$lvdir/boot/vmlinuz-virt" "$assets/vmlinuz.bin"
+
+    local bb="$CACHE/busybox-static-$bb_ver.apk" bbdir="$CACHE/busybox-static-extract"
+    if [ ! -s "$bb" ]; then
+        curl -fsSL --retry 4 --retry-delay 3 -o "$bb.part" \
+            "$ALPINE_REPO/v3.25/main/aarch64/busybox-static-$bb_ver.apk"
+        mv "$bb.part" "$bb"
+    fi
+    if [ ! -f "$bbdir/bin/busybox.static" ]; then
+        rm -rf "$bbdir"
+        mkdir -p "$bbdir"
+        gzip -dc "$bb" | tar -x --ignore-zeros -C "$bbdir" 2>/dev/null
+    fi
+    [ -f "$bbdir/bin/busybox.static" ] || { echo "ERROR: busybox.static missing" >&2; exit 1; }
+
+    local tree="$CACHE/initramfs-a64"
+    rm -rf "$tree"
+    mkdir -p "$tree/bin" "$tree/dev" "$tree/proc" "$tree/sys" "$tree/newroot" \
+        "$tree/lib/modules/$kver"
+    cp "$bbdir/bin/busybox.static" "$tree/bin/busybox"
+    chmod 755 "$tree/bin/busybox"
+    # Flat layout: the kernel does not care where a .ko sits, only the order of
+    # insmod (virtio_blk first, then ext4 and its three dependencies).
+    for m in virtio_blk crc16 mbcache jbd2 ext4; do
+        local ko
+        ko="$(find "$lvdir/lib/modules/$kver" -name "$m.ko.gz" -print -quit)"
+        [ -n "$ko" ] || { echo "ERROR: module $m missing from linux-virt apk" >&2; exit 1; }
+        gzip -dc "$ko" > "$tree/lib/modules/$kver/$m.ko"
+    done
+    cat > "$tree/init" <<EOF
+#!/bin/busybox sh
+# Minimal init: bring up devtmpfs, load the modules ext4 needs, mount the ext4
+# root image on /dev/vda and hand over to the real init.
+export PATH=/bin:/sbin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+for m in virtio_blk crc16 mbcache jbd2 ext4; do
+    insmod "/lib/modules/$kver/\$m.ko" 2>/dev/null
+done
+n=0
+while [ ! -b /dev/vda ] && [ \$n -lt 50 ]; do n=\$((n + 1)); sleep 0.2; done
+if ! mount -t ext4 -o rw /dev/vda /newroot; then
+    echo "rootfs: cannot mount /dev/vda"
+    exec /bin/sh
+fi
+mount --move /dev /newroot/dev
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+exec switch_root /newroot /sbin/init
+EOF
+    chmod 755 "$tree/init"
+    echo "==> pack initramfs ($kver)"
+    ( cd "$tree" && find . -print | cpio -o -H newc --quiet 2>/dev/null | gzip -9 ) \
+        > "$assets/initramfs.bin"
+    [ "$(wc -c < "$assets/initramfs.bin")" -gt 200000 ] || {
+        echo "ERROR: initramfs.bin looks truncated" >&2
+        exit 1
+    }
+
+    local gz="$CACHE/rootfs-$ALPINE_VER.ext4.gz"
+    if [ ! -s "$gz" ]; then
+        fetch "$ALPINE_REPO/v3.25/releases/aarch64/alpine-minirootfs-${ALPINE_VER}-aarch64.tar.gz" \
+            "$CACHE/alpine-aarch64.tar.gz" "$ALPINE_SHA"
+        # mke2fs -d has to chown the tree, so this part runs as root on CI.
+        local sudo=""
+        [ "$(id -u)" -ne 0 ] && sudo="sudo"
+        local rootdir="$CACHE/rootfs-tree" raw="$CACHE/rootfs.ext4"
+        rm -rf "$rootdir"
+        mkdir -p "$rootdir"
+        $sudo tar -xzf "$CACHE/alpine-aarch64.tar.gz" -C "$rootdir"
+        $sudo sh -c "printf '%s\n' 'ttyAMA0::respawn:/sbin/getty -L 115200 ttyAMA0 vt100' >> '$rootdir/etc/inittab'"
+        $sudo sh -c "printf '%s\n' 'root::0:0:99999:7:::' > '$rootdir/etc/shadow'"
+        $sudo sh -c "printf '%s\n' 'nameserver 10.0.2.3' > '$rootdir/etc/resolv.conf'"
+        $sudo sh -c "printf '%s\n' 'alpine' > '$rootdir/etc/hostname'"
+        $sudo sh -c "printf '%s\n' \
+            '$TUNA_BASE/v3.25/main' \
+            '$TUNA_BASE/v3.25/community' > '$rootdir/etc/apk/repositories'"
+        $sudo sh -c "printf '%s\n' 'auto lo' 'iface lo inet loopback' '' \
+            'auto eth0' 'iface eth0 inet dhcp' > '$rootdir/etc/network/interfaces'"
+        echo "==> build ext4 root image"
+        rm -f "$raw"
+        # 8 GB is the default disk size in the settings page: building the image at
+        # that size means the guest already sees the whole disk on first boot.
+        $sudo mke2fs -q -F -t ext4 -b 4096 -L alpine -d "$rootdir" "$raw" 8G
+        [ -s "$raw" ] || { echo "ERROR: mke2fs produced no image" >&2; exit 1; }
+        gzip -9 -c "$raw" > "$gz"
+        rm -f "$raw"
+        $sudo rm -rf "$rootdir"
+    fi
+    cp "$gz" "$assets/rootfs.bin"
+}
+
 case "$MODE" in
     proot) fetch_proot ;;
     qemu)  fetch_qemu ;;
-    all)   fetch_proot; fetch_qemu ;;
-    *) echo "usage: $0 [proot|qemu|all]" >&2; exit 2 ;;
+    qemu64) fetch_qemu64 ;;
+    all)   fetch_proot; fetch_qemu; fetch_qemu64 ;;
+    *) echo "usage: $0 [proot|qemu|qemu64|all]" >&2; exit 2 ;;
 esac
 
 echo "==> assets"

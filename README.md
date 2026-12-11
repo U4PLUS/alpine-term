@@ -40,16 +40,30 @@
 - 标题栏右侧 **「更多」→「日志」** 显示持久化运行日志（时间戳、QEMU 命令行、退出码、会话末尾输出），
   可一键复制或清空；每个会话结束时终端转录另存为 `files/logs/session-*.log`。
 
-## 两个独立的 App
+## 三个独立的 App
 
-仓库现在构建两个互不依赖的 APK，共用终端界面但各自只打包必需的载荷：
+仓库现在构建三个互不依赖的 APK，共用终端界面但各自只打包必需的载荷：
 
 | APK | 包名 | 内容 |
 |-----|------|------|
 | `alpine-term.apk` | `com.u4plus.alpterm` | PRoot 容器（proot + Alpine minirootfs） |
-| `alpine-term-qemu.apk` | `com.u4plus.alpterm.qemu` | QEMU 虚拟机（静态 QEMU + 固件），不含 PRoot |
+| `alpine-term-qemu.apk` | `com.u4plus.alpterm.qemu` | x86_64 客户机虚拟机（静态 QEMU + 固件），不含 PRoot |
+| `alpine-term-qemu64.apk` | `com.u4plus.alpterm.qemu64` | aarch64 客户机虚拟机（同架构直译，自带 rootfs），不含 PRoot |
 
-两者可以同时安装。对应 Gradle flavor：`proot` / `qemu`。
+三者可以同时安装。对应 Gradle flavor：`proot` / `qemu` / `qemu64`。
+
+## QEMU 虚拟机（aarch64，qemu64 flavor）
+
+- 客户机与宿主同为 aarch64：Android 上没有 KVM，QEMU 只能走 TCG 软件翻译，
+  同架构翻译几乎没有额外开销，启动和运行明显快于 x86_64 客户机。
+- **没有安装流程**：APK 内置 Alpine minirootfs 生成的 ext4 镜像（gzip 压缩），
+  首次启动解压 + 展开成 qcow2，之后直接开机到 `login:`（root 无密码）。
+- 不需要固件、不需要 ISO、不需要 syslinux：`-M virt` + `-kernel/-initrd` 直启，
+  串口是 `ttyAMA0`。
+- 磁盘整块就是一个 ext4 文件系统（没有分区表）。设置里调大容量后，
+  进系统执行 `resize2fs /dev/vda` 即可（不需要 `growpart`）。
+- `/etc/apk/repositories` 已指向 TUNA，`eth0` 走 DHCP，`/etc/resolv.conf`
+  指向 slirp 的 `10.0.2.3`（由打了 `SLIRP_DNS` 补丁的 libslirp 转发）。
 
 ## QEMU 虚拟机（x86_64）
 
@@ -73,7 +87,11 @@
 - 唯一的加速是 TCG（无 KVM），CPU 性能约为原生的 1/5 到 1/20，开机需要几十秒。
 - 网络是 QEMU user-mode NAT（guest 内 `10.0.2.15`，自带 DHCP/DNS），**不是桥接**：
   局域网设备访问不到 guest，除非在设置页里加端口映射（`手机端口:客户机端口`，如 `8080:80`、`2222:22`）。
+  Android 上没有 `/etc/resolv.conf`，slirp 的 DNS 代理原本没有上游，因此打包的 libslirp
+  被改造成读 `SLIRP_DNS` 环境变量（App 设为 `223.5.5.5,119.29.29.29`），客户机里才解析得了域名。
 - 长按标题栏右侧 **「更多」** 打开设置页：内存、CPU 核心数、硬盘大小、端口映射。
+  硬盘调大后，下次启动会自动 `qemu-img resize` 扩容，进系统再执行
+  `apk add --no-cache growpart && growpart /dev/vda 3 && resize2fs /dev/vda3` 把分区和文件系统撑满。
 - 「更多」短按是菜单（日志 / 设置 / 重新选择启动方式）。
 - 会话以非 0 退出码结束（例如 QEMU 启动失败）时，App 不会提示“安装完成”，
   而是显示退出码并引导打开「日志」，其中会附上 QEMU 报错和终端末尾输出。

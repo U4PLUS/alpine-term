@@ -18,7 +18,9 @@ object Installer {
     private const val QEMU_ASSET = "qemu.bin"
     /** Must be bumped whenever the bundled qemu.bin changes: the extracted copy is
      *  only reused when this matches, otherwise filesDir/qemu is wiped and redone. */
-    private const val QEMU_VERSION = "11.1.4"
+    private const val QEMU_VERSION = "11.1.4-r2"
+    /** The aarch64 flavor bundles a different emulator, so it needs its own stamp. */
+    private const val QEMU_VERSION_A64 = "11.1.4-r2-a64"
     /** TUNA mirror, much faster than the default CDN from mainland China. */
     private const val TUNA_BASE = "https://mirrors.tuna.tsinghua.edu.cn/alpine"
 
@@ -38,20 +40,30 @@ object Installer {
      */
     private fun qemuStamp(context: Context): File = File(context.filesDir, "qemu/.version")
 
+    private fun qemuWantedVersion(): String =
+        if (BuildConfig.ROOTFS_MODE) QEMU_VERSION_A64 else QEMU_VERSION
+
     private fun qemuStampMatches(context: Context): Boolean {
         val stamp = qemuStamp(context)
-        return stamp.isFile && runCatching { stamp.readText().trim() }.getOrNull() == QEMU_VERSION
+        return stamp.isFile && runCatching { stamp.readText().trim() }.getOrNull() == qemuWantedVersion()
     }
+
+    /** Name of the system emulator bundled in this build (x86_64 or aarch64 guest). */
+    val qemuSystemName: String =
+        if (BuildConfig.ROOTFS_MODE) "qemu-system-aarch64" else "qemu-system-x86_64"
+
+    fun qemuSystemFile(context: Context): File =
+        File(context.filesDir, "qemu/bin/$qemuSystemName")
 
     fun isQemuReady(context: Context): Boolean =
         BuildConfig.WITH_QEMU &&
-            File(context.filesDir, "qemu/bin/qemu-system-x86_64").exists() &&
+            qemuSystemFile(context).exists() &&
             qemuStampMatches(context)
 
     /** Version of the extracted QEMU, for logs; null when nothing usable is there. */
     fun qemuInstalledVersion(context: Context): String? {
         if (!BuildConfig.WITH_QEMU) return null
-        if (!File(context.filesDir, "qemu/bin/qemu-system-x86_64").exists()) return null
+        if (!qemuSystemFile(context).exists()) return null
         val stamp = qemuStamp(context)
         return runCatching { stamp.readText().trim() }.getOrNull() ?: "(unstamped)"
     }
@@ -102,7 +114,7 @@ object Installer {
         }
         dest.mkdirs()
         unpack(context, listOf(QEMU_ASSET, "qemu.tar.gz", "qemu.tar"), dest)
-        qemuStamp(context).writeText(QEMU_VERSION + "\n")
+        qemuStamp(context).writeText(qemuWantedVersion() + "\n")
     }
 
     /**

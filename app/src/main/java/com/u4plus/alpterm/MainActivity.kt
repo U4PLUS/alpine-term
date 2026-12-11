@@ -243,6 +243,12 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
             prepareEnvironment()
             return
         }
+        // The aarch64 flavor has no installer and no boot medium choice: its disk is
+        // unpacked from the image bundled in the APK.
+        if (BuildConfig.ROOTFS_MODE) {
+            startRootfsVm()
+            return
+        }
         val source = bootSource
         if (source == null) {
             askBootSource()
@@ -255,7 +261,11 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         showStatus("正在准备虚拟磁盘…")
         Thread {
             try {
-                QemuLauncher.ensureDisk(this)
+                val grown = QemuLauncher.ensureDisk(this)
+                if (grown != null) {
+                    Logs.i(this, "qemu", grown)
+                    runOnUiThread { Toast.makeText(this, grown, Toast.LENGTH_LONG).show() }
+                }
                 if (source == QemuLauncher.BootSource.CDROM) IsoManager.ensureBootFiles(this)
                 val args = QemuLauncher.args(this, source)
                 Logs.i(this, "qemu", "launch($source): " + args.joinToString(" "))
@@ -266,6 +276,30 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
                 }
             } catch (t: Throwable) {
                 Logs.e(this, "qemu", "start failed", t)
+                runOnUiThread {
+                    showStatus(
+                        "虚拟机启动失败：${t.message}",
+                        listOf("重试" to { startQemu() }, "查看日志" to { showLog() })
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun startRootfsVm() {
+        val tv = showStatus("正在准备虚拟机…")
+        Thread {
+            try {
+                Rootfs.prepare(this) { msg -> runOnUiThread { tv.text = msg } }
+                val args = QemuLauncher.args(this, QemuLauncher.BootSource.HARD_DISK)
+                Logs.i(this, "qemu", "launch(aarch64): " + args.joinToString(" "))
+                runOnUiThread {
+                    if (mode == Mode.QEMU && !isFinishing) {
+                        launch(args, QemuLauncher.env(this))
+                    }
+                }
+            } catch (t: Throwable) {
+                Logs.e(this, "qemu", "rootfs start failed", t)
                 runOnUiThread {
                     showStatus(
                         "虚拟机启动失败：${t.message}",
@@ -690,7 +724,7 @@ class MainActivity : Activity(), TerminalViewClient, TerminalSessionClient, Extr
         )
         val disk = field(
             "虚拟硬盘大小（GB）", QemuSettings.diskGb(this).toString(),
-            "2 – 64，只对尚未创建的磁盘生效", numeric = true
+            "2 – 64，调大后下次启动自动扩容（x86 客户机再 growpart，aarch64 客户机只需 resize2fs）", numeric = true
         )
         body.addView(TextView(this).apply {
             text = "端口映射"
